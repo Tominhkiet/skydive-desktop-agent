@@ -1,0 +1,14 @@
+# Local secrets & runtime state (never commit)
+.env
+.env.*
+!.env.example
+data/
+*.local.json
+*.pid
+*.log
+*.sqlite*
+
+# Dependencies & OS artifacts
+node_modules/
+Thumbs.db
+.DS_Store

@@ -1,0 +1,567 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Skydive Desktop Agent</title>
+  <style>
+    :root {
+      --bg: #f6f7f4;
+      --surface: #ffffff;
+      --surface-alt: #eef2ed;
+      --border: #d5ddd4;
+      --text: #14221c;
+      --muted: #55695f;
+      --accent: #0f766e;
+      --accent-strong: #115e59;
+      --accent-soft: #d1fae5;
+      --warn: #b45309;
+      --warn-soft: #fef3c7;
+      --danger: #b91c1c;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", Inter, system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 28px 20px 56px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 22px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 1.45rem;
+      letter-spacing: -0.02em;
+    }
+    .brand p {
+      margin: 4px 0 0;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 13px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      background: var(--accent-soft);
+      color: var(--accent-strong);
+    }
+    .badge.warn {
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(12, 1fr);
+      gap: 16px;
+    }
+    .card {
+      grid-column: span 12;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+    }
+    @media (min-width: 820px) {
+      .card.half { grid-column: span 6; }
+    }
+    .card h2 {
+      margin: 0 0 6px;
+      font-size: 1.05rem;
+    }
+    .card p.sub {
+      margin: 0 0 16px;
+      font-size: 0.86rem;
+      color: var(--muted);
+    }
+    .field-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+    }
+    label.field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 0.83rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    input[type="text"], input[type="password"], select {
+      width: 100%;
+      padding: 9px 11px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font: inherit;
+      font-size: 0.9rem;
+      color: var(--text);
+      background: #fff;
+    }
+    input:focus, select:focus {
+      outline: 2px solid var(--accent);
+      border-color: transparent;
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      margin-top: 14px;
+    }
+    label.check {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button {
+      padding: 9px 16px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font: inherit;
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    button.primary:hover { background: var(--accent-strong); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .notice {
+      margin-top: 14px;
+      padding: 10px 13px;
+      border-radius: 8px;
+      font-size: 0.86rem;
+      background: var(--surface-alt);
+      color: var(--text);
+    }
+    .notice.err {
+      background: #fee2e2;
+      color: var(--danger);
+    }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .kpi {
+      background: var(--surface-alt);
+      padding: 12px 14px;
+      border-radius: 9px;
+    }
+    .kpi span {
+      display: block;
+      font-size: 0.76rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .kpi strong {
+      font-size: 1.2rem;
+      font-variant-numeric: tabular-nums;
+    }
+    .turn-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-height: 360px;
+      overflow-y: auto;
+    }
+    .turn {
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: #fafbfa;
+    }
+    .turn small {
+      display: block;
+      color: var(--muted);
+      font-size: 0.77rem;
+      margin-bottom: 4px;
+    }
+    .turn .u { font-weight: 600; }
+    .turn .a {
+      margin-top: 5px;
+      color: var(--accent-strong);
+      font-size: 0.9rem;
+    }
+    .empty {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <h1>Skydive Desktop Agent <small style="font-weight:500;color:var(--muted)">v__SKYDIVE_VERSION__</small></h1>
+        <p>Quay màn hình 4 FPS trên RAM + Nghe giọng nói thời gian thực (VAD) + Thao tác trực tiếp trên Windows</p>
+      </div>
+      <span id="providerBadge" class="badge">ĐANG KẾT NỐI...</span>
+    </header>
+
+    <div class="grid">
+      <section class="card half">
+        <h2>1. Phím tắt &amp; Chế độ hoạt động</h2>
+        <p class="sub">Bấm phím tắt toàn cục ở bất kỳ cửa sổ nào để bật/tắt phiên Live Skydive Agent.</p>
+
+        <div class="field-grid">
+          <label class="field" for="hotkeyPreset">
+            <span>Phím tắt kích hoạt (Global Hotkey)</span>
+            <select id="hotkeyPreset">
+              <option value="F9">Phím F9 (Khuyên dùng)</option>
+              <option value="Ctrl+Shift+Space">Ctrl + Shift + Space</option>
+              <option value="Alt+Q">Alt + Q</option>
+              <option value="Alt+Backquote">Alt + ~ (Phím dưới Esc)</option>
+            </select>
+          </label>
+
+          <label class="field" for="voiceMode">
+            <span>Chế độ xử lý</span>
+            <select id="voiceMode">
+              <option value="agent">Skydive Agent (Quay màn hình + Thao tác máy)</option>
+              <option value="paste">Dictate Paste (Dán chữ vào ô đang gõ)</option>
+              <option value="ask">Voice Q&amp;A (Hỏi đáp nhanh qua giọng nói)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="row">
+          <label class="check" for="hotkeyEnabled">
+            <input id="hotkeyEnabled" type="checkbox" checked>
+            <span>Bật phím tắt toàn cục trên khay hệ thống</span>
+          </label>
+          <label class="check" for="voiceAutoEnter">
+            <input id="voiceAutoEnter" type="checkbox">
+            <span>Tự nhấn Enter sau khi dán (chế độ Paste)</span>
+          </label>
+        </div>
+      </section>
+
+      <section class="card half">
+        <h2>2. Nguồn Model (API Key hoặc Codex CLI)</h2>
+        <p class="sub">Hỗ trợ chuẩn OpenAI-compatible API hoặc dùng thẳng phiên đăng nhập <code>codex login</code> sẵn có.</p>
+
+        <div class="field-grid">
+          <label class="field" for="provider">
+            <span>Chế độ kết nối Provider</span>
+            <select id="provider">
+              <option value="auto">Tự động (Ưu tiên API Key -> Codex CLI)</option>
+              <option value="openai-api">OpenAI-Compatible API (/v1)</option>
+              <option value="codex-cli">Codex CLI OAuth (~/.codex/auth.json)</option>
+            </select>
+          </label>
+
+          <label class="field" for="sttLanguage">
+            <span>Ngôn ngữ giọng nói (STT)</span>
+            <select id="sttLanguage">
+              <option value="vi">Tiếng Việt (vi)</option>
+              <option value="en">English (en)</option>
+            </select>
+          </label>
+
+          <label class="field" for="openaiBaseUrl">
+            <span>API Base URL (khi dùng API)</span>
+            <input id="openaiBaseUrl" type="text" placeholder="https://api.openai.com/v1">
+          </label>
+
+          <label class="field" for="openaiApiKey">
+            <span>API Key (lưu cục bộ, gitignored)</span>
+            <input id="openaiApiKey" type="password" placeholder="sk-... (để trống nếu dùng Codex CLI)">
+          </label>
+
+          <label class="field" for="openaiVisionModel">
+            <span>Vision / Agent Model (API)</span>
+            <input id="openaiVisionModel" type="text" placeholder="gpt-4.1-mini">
+          </label>
+
+          <label class="field" for="codexCliModel">
+            <span>Codex CLI Model</span>
+            <input id="codexCliModel" type="text" placeholder="gpt-5-codex">
+          </label>
+        </div>
+
+        <div class="row">
+          <button type="button" id="saveSettingsBtn" class="primary">Lưu cấu hình</button>
+          <span id="cliAuthHint" style="font-size:0.82rem;color:var(--muted)"></span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>3. Kiểm tra lệnh nhanh &amp; Lịch sử ngữ cảnh phiên</h2>
+        <p class="sub">Agent tự động nhớ mạch hội thoại liên tiếp giữa các câu nói để hiểu câu nối tiếp ("mở chưa?", "đọc thư đầu tiên", "mở lại đi").</p>
+
+        <div class="kpis">
+          <div class="kpi">
+            <span>Tổng lượt đã chạy</span>
+            <strong id="kpiCount">0</strong>
+          </div>
+          <div class="kpi">
+            <span>Thời lượng giọng nói</span>
+            <strong id="kpiAudio">0.0s</strong>
+          </div>
+          <div class="kpi">
+            <span>Lượt nhớ ngữ cảnh</span>
+            <strong id="kpiContext">0</strong>
+          </div>
+        </div>
+
+        <div class="row" style="margin-bottom:16px">
+          <input id="quickTextGoal" type="text" placeholder="Gõ thử lệnh để test nhanh (ví dụ: Mở YouTube tìm nhạc Lofi)..." style="flex:1;min-width:240px">
+          <button type="button" id="runQuickGoalBtn" class="primary">Test kế hoạch Agent</button>
+          <button type="button" id="webMicBtn">Thu âm thử trên Web</button>
+          <button type="button" id="clearSessionBtn">Xóa ngữ cảnh phiên</button>
+        </div>
+
+        <div id="feedbackBox" class="notice" hidden></div>
+
+        <div id="turnList" class="turn-list" style="margin-top:14px">
+          <p class="empty">Chưa có lượt hội thoại nào trong phiên này.</p>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const TOKEN = '__SKYDIVE_TOKEN__';
+    const $ = id => document.getElementById(id);
+    let latestState = null;
+    let formDirty = false;
+    let webRec = null;
+    let webStream = null;
+    let webChunks = [];
+    let webStartMs = 0;
+
+    function showNotice(text, isErr = false) {
+      const box = $('feedbackBox');
+      box.hidden = !text;
+      box.textContent = text || '';
+      box.className = isErr ? 'notice err' : 'notice';
+    }
+
+    async function apiPost(path, body, contentType = 'application/json') {
+      const r = await fetch(path, {
+        method: 'POST',
+        headers: {
+          'X-Skydive-Token': TOKEN,
+          'Content-Type': contentType,
+        },
+        body: contentType === 'application/json' ? JSON.stringify(body) : body,
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+      return data;
+    }
+
+    function render(st) {
+      latestState = st;
+      const p = st.provider || {};
+      const badge = $('providerBadge');
+      if (p.ready) {
+        const modeName = p.resolved === 'openai-api' ? ('API: ' + p.openaiVisionModel) : ('CODEX CLI: ' + p.codexCliModel);
+        badge.textContent = 'SẴN SÀNG | ' + modeName + ' | PHÍM ' + (st.hotkeyPreset || 'F9').toUpperCase();
+        badge.className = 'badge';
+      } else {
+        badge.textContent = 'CHƯA CÓ API KEY HOẶC CODEX LOGIN';
+        badge.className = 'badge warn';
+      }
+
+      $('cliAuthHint').textContent = p.hasCodexCli
+        ? 'Đã phát hiện phiên đăng nhập Codex CLI (~/.codex/auth.json).'
+        : 'Chưa thấy ~/.codex/auth.json (hãy nhập API Key hoặc chạy codex login).';
+
+      if (!formDirty) {
+        $('hotkeyPreset').value = st.hotkeyPreset || 'F9';
+        $('voiceMode').value = st.voiceMode || 'agent';
+        $('hotkeyEnabled').checked = st.hotkeyEnabled !== false;
+        $('voiceAutoEnter').checked = st.voiceAutoEnter === true;
+        $('voiceAutoEnter').disabled = st.voiceMode !== 'paste';
+        $('provider').value = p.configured || 'auto';
+        $('sttLanguage').value = p.sttLanguage || 'vi';
+        $('openaiBaseUrl').value = p.openaiBaseUrl || 'https://api.openai.com/v1';
+        $('openaiApiKey').value = p.maskedApiKey || '';
+        $('openaiVisionModel').value = p.openaiVisionModel || 'gpt-4.1-mini';
+        $('codexCliModel').value = p.codexCliModel || 'gpt-5-codex';
+      }
+
+      const s = st.stats || {};
+      $('kpiCount').textContent = String(s.totalCount || 0);
+      $('kpiAudio').textContent = (s.totalAudioSec || 0) + 's';
+      $('kpiContext').textContent = String((s.sessionTurns || []).length);
+
+      const list = $('turnList');
+      const items = s.recentItems || [];
+      if (!items.length) {
+        list.innerHTML = '<p class="empty">Chưa có lượt hội thoại nào trong phiên này.</p>';
+      } else {
+        list.replaceChildren(...items.map(it => {
+          const div = document.createElement('div');
+          div.className = 'turn';
+          const sm = document.createElement('small');
+          sm.textContent = [
+            (it.mode || 'agent').toUpperCase(),
+            it.audioSec ? (it.audioSec + 's thu âm') : 'Text',
+            (it.durationMs || 0) + 'ms',
+            new Date(it.at).toLocaleTimeString('vi-VN'),
+          ].join(' - ');
+          const u = document.createElement('div');
+          u.className = 'u';
+          u.textContent = 'Người dùng: ' + (it.text || '');
+          div.append(sm, u);
+          if (it.reply) {
+            const a = document.createElement('div');
+            a.className = 'a';
+            a.textContent = 'Skydive Agent: ' + it.reply;
+            div.append(a);
+          }
+          return div;
+        }));
+      }
+    }
+
+    for (const id of ['provider', 'sttLanguage', 'openaiBaseUrl', 'openaiApiKey', 'openaiVisionModel', 'codexCliModel']) {
+      $(id).addEventListener('input', () => { formDirty = true; });
+    }
+
+    async function pushQuickPref(patch, msgText) {
+      try {
+        const next = await apiPost('/api/settings', patch);
+        render(next);
+        showNotice(msgText);
+      } catch (err) {
+        showNotice(err.message, true);
+      }
+    }
+
+    $('hotkeyPreset').onchange = e => pushQuickPref({ hotkeyPreset: e.target.value }, 'Đã đổi phím tắt sang ' + e.target.value + '.');
+    $('voiceMode').onchange = e => pushQuickPref({ voiceMode: e.target.value }, 'Đã đổi chế độ xử lý sang ' + e.target.value + '.');
+    $('hotkeyEnabled').onchange = e => pushQuickPref({ hotkeyEnabled: e.target.checked }, e.target.checked ? 'Đã bật phím tắt toàn cục.' : 'Đã tắt phím tắt toàn cục.');
+    $('voiceAutoEnter').onchange = e => pushQuickPref({ voiceAutoEnter: e.target.checked }, 'Đã cập nhật tùy chọn tự nhấn Enter.');
+
+    $('saveSettingsBtn').onclick = async () => {
+      try {
+        const next = await apiPost('/api/settings', {
+          provider: $('provider').value,
+          sttLanguage: $('sttLanguage').value,
+          openaiBaseUrl: $('openaiBaseUrl').value,
+          openaiApiKey: $('openaiApiKey').value,
+          openaiVisionModel: $('openaiVisionModel').value,
+          codexCliModel: $('codexCliModel').value,
+        });
+        formDirty = false;
+        render(next);
+        showNotice('Đã lưu cấu hình Provider thành công.');
+      } catch (err) {
+        showNotice(err.message, true);
+      }
+    };
+
+    $('clearSessionBtn').onclick = async () => {
+      try {
+        const next = await apiPost('/api/session/clear', {});
+        render(next);
+        showNotice('Đã xóa bộ nhớ ngữ cảnh phiên.');
+      } catch (err) {
+        showNotice(err.message, true);
+      }
+    };
+
+    $('runQuickGoalBtn').onclick = async () => {
+      const goal = $('quickTextGoal').value.trim();
+      if (!goal) return;
+      $('runQuickGoalBtn').disabled = true;
+      try {
+        const plan = await apiPost('/api/voice/agent-step', { goal, step: 1, maxSteps: 3, frames: [] });
+        const actDesc = (plan.actions || []).map(a => a.kind + '(' + (a.arg || (a.x + ',' + a.y)) + ')').join(', ') || 'không thao tác chuột/phím';
+        showNotice('Kế hoạch trả về (' + plan.durationMs + 'ms): ' + plan.reply + ' | Actions: [' + actDesc + ']');
+        $('quickTextGoal').value = '';
+      } catch (err) {
+        showNotice(err.message, true);
+      } finally {
+        $('runQuickGoalBtn').disabled = false;
+      }
+    };
+
+    $('webMicBtn').onclick = async () => {
+      if (webRec && webRec.state === 'recording') {
+        webRec.stop();
+        return;
+      }
+      if (!navigator.mediaDevices?.getUserMedia) {
+        showNotice('Trình duyệt không hỗ trợ thu âm trực tiếp — hãy bấm phím F9 từ khay hệ thống.', true);
+        return;
+      }
+      try {
+        webStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        webChunks = [];
+        webRec = new MediaRecorder(webStream);
+        webRec.ondataavailable = e => { if (e.data && e.data.size > 0) webChunks.push(e.data); };
+        webRec.onstop = async () => {
+          const sec = Math.max(0.5, Math.round(((Date.now() - webStartMs) / 1000) * 10) / 10);
+          try { webStream?.getTracks().forEach(t => t.stop()); } catch {}
+          $('webMicBtn').textContent = 'Đang nhận diện...';
+          $('webMicBtn').disabled = true;
+          try {
+            const blob = new Blob(webChunks, { type: webRec.mimeType || 'audio/webm' });
+            const r = await fetch('/api/voice/transcribe', {
+              method: 'POST',
+              headers: {
+                'X-Skydive-Token': TOKEN,
+                'Content-Type': blob.type || 'audio/webm',
+                'X-Audio-Sec': String(sec),
+                'X-Voice-Mode': 'ask',
+              },
+              body: blob,
+            });
+            const d = await r.json();
+            if (!r.ok) throw new Error(d.error || 'Lỗi nhận diện');
+            showNotice('Đã nghe: "' + (d.text || '') + '"' + (d.reply ? (' -> Trả lời: ' + d.reply) : ''));
+          } catch (err) {
+            showNotice(err.message, true);
+          } finally {
+            $('webMicBtn').textContent = 'Thu âm thử trên Web';
+            $('webMicBtn').disabled = false;
+          }
+        };
+        webStartMs = Date.now();
+        webRec.start();
+        $('webMicBtn').textContent = 'Dừng & Gửi ngay';
+      } catch (err) {
+        showNotice('Không mở được Microphone trên trình duyệt: ' + err.message, true);
+      }
+    };
+
+    const es = new EventSource('/api/events');
+    es.onmessage = ev => {
+      try { render(JSON.parse(ev.data)); } catch {}
+    };
+  </script>
+</body>
+</html>
