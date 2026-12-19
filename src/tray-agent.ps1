@@ -1024,7 +1024,7 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
 
     ReleaseStuckModifiers();
     SetCursorPos(screenX, screenY);
-    System.Threading.Thread.Sleep(18);
+    System.Threading.Thread.Sleep(26);
 
     string btn = (button ?? "left").Trim().ToLowerInvariant();
     uint downFlag = MOUSEEVENTF_LEFTDOWN;
@@ -1038,9 +1038,9 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
     }
     int count = Math.Max(1, Math.Min(3, clicks));
     for (int i = 0; i < count; i++) {
-      if (i > 0) System.Threading.Thread.Sleep(52);
+      if (i > 0) System.Threading.Thread.Sleep(55);
       mouse_event(downFlag, 0, 0, 0, UIntPtr.Zero);
-      System.Threading.Thread.Sleep(24);
+      System.Threading.Thread.Sleep(28);
       mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
     }
   }
@@ -1057,16 +1057,17 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
     Point p0 = NormToScreenPoint(fx, fy);
     Point p1 = NormToScreenPoint(tx, ty);
     SetCursorPos(p0.X, p0.Y);
-    System.Threading.Thread.Sleep(25);
+    System.Threading.Thread.Sleep(35);
     mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
-    int steps = 8;
+    System.Threading.Thread.Sleep(35);
+    int steps = 10;
     for (int s = 1; s <= steps; s++) {
       int ix = p0.X + ((p1.X - p0.X) * s) / steps;
       int iy = p0.Y + ((p1.Y - p0.Y) * s) / steps;
       SetCursorPos(ix, iy);
-      System.Threading.Thread.Sleep(14);
+      System.Threading.Thread.Sleep(15);
     }
-    System.Threading.Thread.Sleep(20);
+    System.Threading.Thread.Sleep(35);
     mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
   }
 
@@ -1331,7 +1332,7 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
       uint downFl = mainExt ? KEYEVENTF_EXTENDEDKEY : 0u;
       uint upFl = (mainExt ? KEYEVENTF_EXTENDEDKEY : 0u) | KEYEVENTF_KEYUP;
       keybd_event(mainVk, mainScan, downFl, UIntPtr.Zero);
-      System.Threading.Thread.Sleep(18);
+      System.Threading.Thread.Sleep(26);
       keybd_event(mainVk, mainScan, upFl, UIntPtr.Zero);
     }
     for (int i = mods.Count - 1; i >= 0; i--) {
@@ -1687,19 +1688,39 @@ $script:voiceBusy           = $false
 $script:voiceTargetHwnd     = [IntPtr]::Zero
 $script:voiceRecStartedAt   = [DateTime]::UtcNow
 
-$script:agentLiveOpen       = $false
-$script:agentStepBusy       = $false
-$script:agentAbortRequested = $false
-$script:pendingHttpJob      = $null
-$script:speculativeHttpJob  = $null
-$script:screenRing          = New-Object System.Collections.Generic.List[object]
-$script:agentHistory        = New-Object System.Collections.Generic.List[string]
-$script:agentSubgoals       = @()
-$script:settleTimer         = $null
+$script:agentLiveOpen          = $false
+$script:agentStepBusy          = $false
+$script:agentAbortRequested    = $false
+$script:agentContinuous        = $false
+$script:autopilotForceMode     = $false
+$script:baseAutopilotGoal      = ''
+$script:currentAutopilotStep   = 0
+$script:consecutiveAgentErrors = 0
+$script:pendingHttpJob         = $null
+$script:speculativeHttpJob     = $null
+$script:bargeInHttpJob         = $null
+$script:screenRing             = New-Object System.Collections.Generic.List[object]
+$script:agentHistory           = New-Object System.Collections.Generic.List[string]
+$script:recentAgentReplies     = New-Object System.Collections.Generic.List[string]
+$script:agentSubgoals          = @()
+$script:settleTimer            = $null
+$script:miAutopilotForce       = $null
+
+function Test-StopAutopilotText([string]$Text) {
+  $t = ([string]$Text).Trim()
+  if (-not $t -or ($t -match '\bnhạc\b')) { return $false }
+  return ($t -match '^(?i)(?:(?:alo|ê|ok|oke|rồi|thôi)\s*,?\s*)*(?:dừng(?:\s+lại)?|ngừng(?:\s+lại|\s+chơi|\s+thao\s+tác)?|thôi(?:\s+đi|\s+nha|\s+nhé|\s+khỏi|\s+nghỉ|\s+dừng|\s+đừng\s+(?:chơi|làm|bấm)\s+nữa)?|nghỉ(?:\s+đi|\s+nha|\s+tay|\s+chơi)?|đừng\s+(?:chơi|bấm|làm)\s+nữa|tắt\s+auto(?:pilot)?|tắt\s+chế\s+độ\s+liên\s+tục|đủ\s+rồi|stop(?:\s+playing|\s+now|\s+autopilot)?|pause|cancel|abort)(?:\s+(?:đi|nha|nhé|cho\s+tao|liền|ngay))?[\s.,!?]*$')
+}
+
+function Test-ContinuousAutopilotText([string]$Text) {
+  $t = ([string]$Text).Trim()
+  if (-not $t -or (Test-StopAutopilotText $t)) { return $false }
+  return ($t -match '(?i)\b(?:chơi\s+(?:game|tiếp|liên\s+tục|đi|luôn|hết\s+trận|cho\s+tao|giúp\s+tao|tft|đấu\s+trường)|tự\s+(?:chơi|đánh|thao\s+tác|chạy|hoạt\s+động)|đánh\s+(?:tiếp|hết\s+trận|trận\s+này)|leo\s+rank|top\s*[1234]|đừng\s+afk|\bafk\b|liên\s+tục|treo\s+máy|canh\s+(?:màn\s+hình|trận|game|cho\s+tới)|theo\s+dõi\s+liên\s+tục|(?:làm|chạy|chơi|bấm|canh)\s+cho\s+(?:tới|đến)\s+khi|đừng\s+(?:dừng|nghỉ|ngừng)|autopilot|auto[\s-]*play|keep\s+(?:playing|going|running)|play\s+(?:the\s+game|continuously))\b')
+}
 
 $script:voicePill = New-Object SkydiveHudPill
 $script:voicePill.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#10211C')
-$script:voicePill.Size = New-Object System.Drawing.Size(580, 44)
+$script:voicePill.Size = New-Object System.Drawing.Size(640, 44)
 
 $script:pillDot = New-Object System.Windows.Forms.Panel
 $script:pillDot.Size = New-Object System.Drawing.Size(10, 10)
@@ -1708,13 +1729,23 @@ $script:pillDot.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#10B981'
 
 $script:pillTitle = New-Object System.Windows.Forms.Label
 $script:pillTitle.Location = New-Object System.Drawing.Point(33, 12)
-$script:pillTitle.Size = New-Object System.Drawing.Size(432, 20)
+$script:pillTitle.Size = New-Object System.Drawing.Size(424, 20)
 $script:pillTitle.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#F2F4EF')
 $script:pillTitle.Font = New-Object System.Drawing.Font('Segoe UI', 9.0, [System.Drawing.FontStyle]::Bold)
 $script:pillTitle.Text = 'Skydive Desktop Agent'
 
+$script:pillAuto = New-Object System.Windows.Forms.Label
+$script:pillAuto.Location = New-Object System.Drawing.Point(464, 9)
+$script:pillAuto.Size = New-Object System.Drawing.Size(60, 26)
+$script:pillAuto.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+$script:pillAuto.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#CBD5E1')
+$script:pillAuto.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#1E293B')
+$script:pillAuto.Font = New-Object System.Drawing.Font('Segoe UI', 8.0, [System.Drawing.FontStyle]::Bold)
+$script:pillAuto.Cursor = [System.Windows.Forms.Cursors]::Hand
+$script:pillAuto.Text = 'Auto'
+
 $script:pillRunNow = New-Object System.Windows.Forms.Label
-$script:pillRunNow.Location = New-Object System.Drawing.Point(470, 9)
+$script:pillRunNow.Location = New-Object System.Drawing.Point(529, 9)
 $script:pillRunNow.Size = New-Object System.Drawing.Size(48, 26)
 $script:pillRunNow.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
 $script:pillRunNow.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#FEF3C7')
@@ -1725,7 +1756,7 @@ $script:pillRunNow.Text = 'Chạy'
 $script:pillRunNow.Visible = $false
 
 $script:pillClose = New-Object System.Windows.Forms.Label
-$script:pillClose.Location = New-Object System.Drawing.Point(523, 9)
+$script:pillClose.Location = New-Object System.Drawing.Point(582, 9)
 $script:pillClose.Size = New-Object System.Drawing.Size(48, 26)
 $script:pillClose.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
 $script:pillClose.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#A7F3D0')
@@ -1736,12 +1767,12 @@ $script:pillClose.Text = 'Đóng'
 
 $script:pillBody = New-Object System.Windows.Forms.Label
 $script:pillBody.Location = New-Object System.Drawing.Point(15, 42)
-$script:pillBody.Size = New-Object System.Drawing.Size(550, 122)
+$script:pillBody.Size = New-Object System.Drawing.Size(610, 122)
 $script:pillBody.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#E2E8F0')
 $script:pillBody.Font = New-Object System.Drawing.Font('Segoe UI', 8.9, [System.Drawing.FontStyle]::Regular)
 $script:pillBody.Visible = $false
 
-$script:voicePill.Controls.AddRange(@($script:pillDot, $script:pillTitle, $script:pillRunNow, $script:pillClose, $script:pillBody))
+$script:voicePill.Controls.AddRange(@($script:pillDot, $script:pillTitle, $script:pillAuto, $script:pillRunNow, $script:pillClose, $script:pillBody))
 $script:voicePill.Add_Paint({
   param($s, $e)
   $pen = New-Object System.Drawing.Pen([System.Drawing.ColorTranslator]::FromHtml('#285446'), 1)
@@ -1817,29 +1848,56 @@ function Get-RollingAgentFrames([switch]$ForceFresh, [switch]$IncludeUiaAndCrop)
   }
 }
 
+function Sync-PillAutoBadge {
+  $isAutoOn = ($script:agentContinuous -or $script:autopilotForceMode)
+  $script:pillAuto.Visible = ($script:voiceMode -eq 'agent')
+  if ($script:agentContinuous -and $script:agentStepBusy) {
+    $script:pillAuto.Text = 'AUTO:ON'
+    $script:pillAuto.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#065F46')
+    $script:pillAuto.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#ECFDF5')
+  } elseif ($isAutoOn) {
+    $script:pillAuto.Text = 'Auto:BẬT'
+    $script:pillAuto.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#065F46')
+    $script:pillAuto.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#A7F3D0')
+  } else {
+    $script:pillAuto.Text = 'Auto'
+    $script:pillAuto.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#1E293B')
+    $script:pillAuto.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#CBD5E1')
+  }
+  if ($null -ne $script:miAutopilotForce) {
+    $script:miAutopilotForce.Checked = [bool]$script:autopilotForceMode
+  }
+}
+
 function Show-VoicePill([string]$Headline, [string]$DotHex = '#10B981', [string]$DetailBody = '', [int]$AutoHideMs = 0) {
   $script:pillHideTimer.Stop()
   $script:pillDot.BackColor = [System.Drawing.ColorTranslator]::FromHtml($DotHex)
   $script:pillTitle.Text = $Headline
+  Sync-PillAutoBadge
   $showRunBtn = ($script:agentLiveOpen -and $script:voiceNative.IsRecording -and -not $script:agentStepBusy)
   $script:pillRunNow.Visible = $showRunBtn
   $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-  $pillW = 580
-  $titleW = if ($showRunBtn) { 430 } else { 482 }
+  $pillW = 640
+  if ($showRunBtn) {
+    $script:pillAuto.Location = New-Object System.Drawing.Point(463, 9)
+    $script:pillRunNow.Location = New-Object System.Drawing.Point(528, 9)
+    $script:pillClose.Location = New-Object System.Drawing.Point(581, 9)
+    $titleW = 424
+  } else {
+    $script:pillAuto.Location = New-Object System.Drawing.Point(516, 9)
+    $script:pillClose.Location = New-Object System.Drawing.Point(581, 9)
+    $titleW = 476
+  }
   if ($DetailBody -and $DetailBody.Length -gt 0) {
     $script:voicePill.Size = New-Object System.Drawing.Size($pillW, 176)
     $script:pillTitle.Size = New-Object System.Drawing.Size($titleW, 20)
-    $script:pillRunNow.Location = New-Object System.Drawing.Point(469, 9)
-    $script:pillClose.Location = New-Object System.Drawing.Point(522, 9)
     $script:pillClose.Text = if ($script:agentStepBusy) { 'Dừng' } elseif ($script:agentLiveOpen) { 'Tắt' } else { 'Đóng' }
-    $script:pillBody.Size = New-Object System.Drawing.Size(550, 122)
+    $script:pillBody.Size = New-Object System.Drawing.Size(610, 122)
     $script:pillBody.Text = $DetailBody
     $script:pillBody.Visible = $true
   } else {
     $script:voicePill.Size = New-Object System.Drawing.Size($pillW, 44)
     $script:pillTitle.Size = New-Object System.Drawing.Size($titleW, 20)
-    $script:pillRunNow.Location = New-Object System.Drawing.Point(469, 9)
-    $script:pillClose.Location = New-Object System.Drawing.Point(522, 9)
     $script:pillClose.Text = if ($script:agentStepBusy) { 'Dừng' } elseif ($script:agentLiveOpen) { 'Tắt' } elseif ($script:voiceNative.IsRecording) { 'Xong' } else { 'Đóng' }
     $script:pillBody.Visible = $false
   }
@@ -1861,11 +1919,19 @@ function Stop-SettleTimer {
   }
 }
 
-# B4 + B5: Adaptive Screen-Settle Gate + Post-Action Focus/Diff Verification before next multi-step!
-function Start-AdaptiveSettleAndNextStep([string]$Goal, [int]$CompletedStep, $PreSnap, [string]$ExecSummary, [bool]$HadOpenAction, [bool]$HadTypeAction) {
+# B4 + B5 + Autopilot: Adaptive Screen-Settle Gate + Non-Blocking Combat/Wait Timer + Post-Action Verification!
+function Start-AdaptiveSettleAndNextStep(
+  [string]$Goal,
+  [int]$CompletedStep,
+  $PreSnap,
+  [string]$ExecSummary,
+  [bool]$HadOpenAction,
+  [bool]$HadTypeAction,
+  [int]$PlannedWaitMs = 0
+) {
   Stop-SettleTimer
-  $minWaitMs = if ($HadOpenAction) { 620 } else { 260 }
-  $maxWaitMs = if ($HadOpenAction) { 3400 } else { 2200 }
+  $minWaitMs = if ($PlannedWaitMs -gt 0) { $PlannedWaitMs } elseif ($HadOpenAction) { 620 } else { 260 }
+  $maxWaitMs = if ($PlannedWaitMs -gt 0) { [Math]::Max($PlannedWaitMs + 350, 2200) } elseif ($HadOpenAction) { 3400 } else { 2200 }
 
   $stTimer = New-Object System.Windows.Forms.Timer
   $stTimer.Interval = 140
@@ -1881,6 +1947,7 @@ function Start-AdaptiveSettleAndNextStep([string]$Goal, [int]$CompletedStep, $Pr
     StartedUtc    = [DateTime]::UtcNow
     MinWaitMs     = $minWaitMs
     MaxWaitMs     = $maxWaitMs
+    PlannedWaitMs = $PlannedWaitMs
     ExecSummary   = $ExecSummary
     HadOpen       = $HadOpenAction
     HadType       = $HadTypeAction
@@ -1891,6 +1958,11 @@ function Start-AdaptiveSettleAndNextStep([string]$Goal, [int]$CompletedStep, $Pr
     if ($script:agentAbortRequested -or -not $script:agentLiveOpen) {
       Stop-SettleTimer
       if ($script:agentLiveOpen) { Start-LiveAgentListening 'Đã dừng thao tác hiện tại - Sẵn sàng nghe lệnh mới.' }
+      return
+    }
+    # Hold advancing while Voice Barge-In STT is finishing so spoken stop/steer takes effect first!
+    if ($null -ne $script:bargeInHttpJob -and -not $script:bargeInHttpJob.Completed) {
+      $script:pillTitle.Text = 'Đang nhận diện lệnh giọng nói chen ngang Autopilot...'
       return
     }
     $ctx = $ts.Tag
@@ -1916,7 +1988,9 @@ function Start-AdaptiveSettleAndNextStep([string]$Goal, [int]$CompletedStep, $Pr
     if ($elapsed -ge $ctx.MaxWaitMs) {
       $readyToAdvance = $true
     } elseif ($elapsed -ge $ctx.MinWaitMs) {
-      if ($ctx.HadOpen) {
+      if ([int]$ctx.PlannedWaitMs -gt 0) {
+        $readyToAdvance = $true
+      } elseif ($ctx.HadOpen) {
         if ($ctx.ChangedOnce -and $ctx.StableTicks -ge 2) { $readyToAdvance = $true }
       } else {
         if ($ctx.StableTicks -ge 2) { $readyToAdvance = $true }
@@ -1925,7 +1999,12 @@ function Start-AdaptiveSettleAndNextStep([string]$Goal, [int]$CompletedStep, $Pr
 
     if (-not $readyToAdvance) {
       $waitSec = [Math]::Round($elapsed / 1000.0, 1).ToString('0.0')
-      $script:pillTitle.Text = "Chờ giao diện ổn định trước Bước $($ctx.NextStep) (${waitSec}s)..."
+      if ($script:agentContinuous) {
+        $bargeHint = if ($script:voiceNative.HasSpoken) { ' [Đang nghe bạn nói...]' } else { '' }
+        $script:pillTitle.Text = "AUTOPILOT Nhịp $($ctx.CompletedStep)$bargeHint | Canh màn hình (${waitSec}s) - Nói/Esc để dừng"
+      } else {
+        $script:pillTitle.Text = "Chờ giao diện ổn định trước Bước $($ctx.NextStep) (${waitSec}s)..."
+      }
       return
     }
 
@@ -1934,7 +2013,9 @@ function Start-AdaptiveSettleAndNextStep([string]$Goal, [int]$CompletedStep, $Pr
     $winNow = if ($focusDiag.WindowTitle) { $focusDiag.WindowTitle } else { '' }
     $winShort = if ($winNow.Length -gt 52) { $winNow.Substring(0, 52) + '...' } else { $winNow }
     $verifyMsg = ''
-    if (-not $ctx.ChangedOnce -and $diffFromPre -eq 0 -and -not $ctx.HadType) {
+    if ([int]$ctx.PlannedWaitMs -ge 500 -and $ctx.ExecSummary -match '^wait\(') {
+      $verifyMsg = "Sau B$($ctx.CompletedStep) ($($ctx.ExecSummary)): Đã chờ quan sát xong (diff=$diffFromPre, cửa sổ='$winShort')."
+    } elseif (-not $ctx.ChangedOnce -and $diffFromPre -eq 0 -and -not $ctx.HadType) {
       $verifyMsg = "CẢNH BÁO sau B$($ctx.CompletedStep) ($($ctx.ExecSummary)): Giao diện CHƯA thay đổi (diff=0), focus=$($focusDiag.FocusRole), cửa sổ='$winShort' -> thao tác trước có thể bấm trượt hoặc chưa kích hoạt nút, hãy ưu tiên chọn [#ID] khác hoặc chỉnh tọa độ."
     } else {
       $caretStr = if ($focusDiag.HasCaret) { 'có con trỏ nhập' } else { 'không có caret' }
@@ -1957,9 +2038,12 @@ function Drain-StreamingAgentJobLines($Job) {
       $ev = $line | ConvertFrom-Json
       if (-not $ev) { continue }
       if ($ev.type -eq 'early_action' -and $ev.action -and -not $script:agentAbortRequested -and $script:agentLiveOpen) {
-        Show-VoicePill "Thực thi sớm trên Stream (Bước $($tag.Step))..." '#10B981' "Đã nghe: `"$($tag.Goal)`"" 0
+        $stepLbl = if ($script:agentContinuous) { "AUTOPILOT Nhịp $($tag.Step)" } else { "Bước $($tag.Step)" }
+        Show-VoicePill "Thực thi sớm trên Stream ($stepLbl)..." '#10B981' "Đã nghe: `"$($tag.Goal)`"" 0
         [System.Windows.Forms.Application]::DoEvents()
-        $sum = Invoke-Win32AgentActions @($ev.action) $tag.UiMarkMap
+        $ew = 0
+        $sum = Invoke-Win32AgentActions @($ev.action) $tag.UiMarkMap ([ref]$ew)
+        if ($ew -gt [int]$tag.PlannedWaitMs) { $tag.PlannedWaitMs = $ew }
         $tag.EarlyCount = [int]$tag.EarlyCount + 1
         if ($sum) {
           $tag.EarlySummaries.Add($sum)
@@ -2004,7 +2088,24 @@ function Complete-PendingHttpJob($Job) {
         return
       }
       $script:agentHistory.Clear()
+      $script:recentAgentReplies.Clear()
       $script:agentSubgoals = @()
+      $script:consecutiveAgentErrors = 0
+      if (Test-StopAutopilotText $txt) {
+        $script:agentContinuous = $false
+        $script:baseAutopilotGoal = ''
+        Start-LiveAgentListening "Đã dừng chế độ tự hành liên tục: `"$txt`""
+        return
+      }
+      $wantAuto = ([bool]$script:autopilotForceMode) -or (Test-ContinuousAutopilotText $txt)
+      $script:agentContinuous = $wantAuto
+      $script:baseAutopilotGoal = if ($wantAuto) { $txt } else { '' }
+      $script:currentAutopilotStep = 1
+      if ($wantAuto -and -not $script:voiceNative.IsRecording) {
+        $script:voiceNative.VadAutoStopEnabled = $true
+        $script:voiceNative.CooldownMs = 600
+        [void]$script:voiceNative.StartRecording()
+      }
       $fromSpec = ($kind -eq 'transcribe_agent_spec')
       $audSec = if ($tag -and $tag.AudioSec) { [double]$tag.AudioSec } elseif ($res.audioSec) { [double]$res.audioSec } else { 0.0 }
       Invoke-LiveAgentStep -Goal $txt -Step 1 -InitialFramePack $tag.FramePack -FromSpeculative:$fromSpec -AudioSec $audSec
@@ -2022,6 +2123,12 @@ function Complete-PendingHttpJob($Job) {
     }
     if ($Job.StatusCode -ne 200) {
       $script:cachedToken = $null
+      if ($script:agentContinuous -and $script:consecutiveAgentErrors -lt 4) {
+        $script:consecutiveAgentErrors = [int]$script:consecutiveAgentErrors + 1
+        Start-AdaptiveSettleAndNextStep -Goal ([string]$tag.Goal) -CompletedStep ([Math]::Max(0, [int]$tag.Step - 1)) -PreSnap $tag.PreSnap -ExecSummary 'wait(2200ms)' -HadOpenAction $false -HadTypeAction $false -PlannedWaitMs 2200
+        return
+      }
+      $script:agentContinuous = $false
       $errDetail = 'Lỗi kết nối Skydive Agent - Đã mở lại Mic chờ lệnh mới.'
       if ($Job.ResponseBytes -and $Job.ResponseBytes.Length -gt 0) {
         try {
@@ -2040,13 +2147,28 @@ function Complete-PendingHttpJob($Job) {
         if ($lastLine) { $plan = $lastLine | ConvertFrom-Json }
       }
       if (-not $plan -or -not $plan.ok) {
+        if ($script:agentContinuous -and $script:consecutiveAgentErrors -lt 4) {
+          $script:consecutiveAgentErrors = [int]$script:consecutiveAgentErrors + 1
+          Start-AdaptiveSettleAndNextStep -Goal ([string]$tag.Goal) -CompletedStep ([Math]::Max(0, [int]$tag.Step - 1)) -PreSnap $tag.PreSnap -ExecSummary 'wait(2200ms)' -HadOpenAction $false -HadTypeAction $false -PlannedWaitMs 2200
+          return
+        }
+        $script:agentContinuous = $false
         $errTxt = if ($plan -and $plan.error) { [string]$plan.error } else { 'Không phân tích được màn hình.' }
         Start-LiveAgentListening $errTxt
         return
       }
 
+      $script:consecutiveAgentErrors = 0
+      if ($plan.stopAutopilot -eq $true) {
+        $script:agentContinuous = $false
+      } elseif ($plan.continuous -eq $true) {
+        $script:agentContinuous = $true
+        if (-not $script:baseAutopilotGoal) { $script:baseAutopilotGoal = [string]$tag.Goal }
+      }
+
       $curGoal = [string]$tag.Goal
       $curStep = [int]$tag.Step
+      $script:currentAutopilotStep = $curStep
       $replyTxt = if ($plan.reply) { ([string]$plan.reply).Trim() } else { '' }
       if ($plan.subgoals) { $script:agentSubgoals = @($plan.subgoals) }
       $acts = if ($plan.actions) { @($plan.actions) } else { @() }
@@ -2061,21 +2183,38 @@ function Complete-PendingHttpJob($Job) {
 
       $allExecParts = New-Object System.Collections.Generic.List[string]
       foreach ($es in $tag.EarlySummaries) { $allExecParts.Add($es) }
+      $plannedWait = [int]$tag.PlannedWaitMs
 
       if ($remActs.Count -gt 0) {
-        Show-VoicePill "Đang thao tác trên máy (Bước $curStep)..." '#10B981' $(if ($replyTxt) { $replyTxt } else { "Đã nghe: $curGoal" }) 0
+        if ($alreadyRan -gt 0 -and $plannedWait -gt 0) {
+          Start-Sleep -Milliseconds ([Math]::Min(500, $plannedWait))
+          $plannedWait = 0
+        }
+        $stepHeader = if ($script:agentContinuous) { "AUTOPILOT Nhịp $curStep" } else { "Bước $curStep" }
+        Show-VoicePill "Đang thao tác trên máy ($stepHeader)..." '#10B981' $(if ($replyTxt) { $replyTxt } else { "Đã nghe: $curGoal" }) 0
         [System.Windows.Forms.Application]::DoEvents()
         foreach ($ra in $remActs) {
           if ($ra.kind -eq 'open') { $tag.HadOpen = $true }
           if ($ra.kind -eq 'type' -or $ra.kind -eq 'type_enter') { $tag.HadType = $true }
         }
-        $remSum = Invoke-Win32AgentActions $remActs $tag.UiMarkMap
+        $rw = 0
+        $remSum = Invoke-Win32AgentActions $remActs $tag.UiMarkMap ([ref]$rw)
+        if ($rw -gt $plannedWait) { $plannedWait = $rw }
         if ($remSum) { $allExecParts.Add($remSum) }
+      } elseif ($replyTxt -and $script:agentContinuous) {
+        Show-VoicePill "AUTOPILOT Nhịp $curStep | Đang quan sát..." '#10B981' $replyTxt 0
       }
 
       $combinedSum = ($allExecParts -join ', ')
       if ($combinedSum) {
         $script:agentHistory.Add("B${curStep}: $combinedSum")
+        $maxHist = if ($script:agentContinuous) { 6 } else { 8 }
+        while ($script:agentHistory.Count -gt $maxHist) { $script:agentHistory.RemoveAt(0) }
+      }
+      if ($replyTxt) {
+        $shortRep = if ($replyTxt.Length -gt 140) { $replyTxt.Substring(0, 140) + '...' } else { $replyTxt }
+        $script:recentAgentReplies.Add("Nhịp ${curStep}: $shortRep")
+        while ($script:recentAgentReplies.Count -gt 3) { $script:recentAgentReplies.RemoveAt(0) }
       }
 
       if ($script:agentAbortRequested -or -not $script:agentLiveOpen) {
@@ -2083,10 +2222,22 @@ function Complete-PendingHttpJob($Job) {
         return
       }
 
-      $isDone = ($plan.done -eq $true) -or ($acts.Count -eq 0) -or ($curStep -ge 6)
-      if (-not $isDone) {
-        Start-AdaptiveSettleAndNextStep -Goal $curGoal -CompletedStep $curStep -PreSnap $tag.PreSnap -ExecSummary $combinedSum -HadOpenAction ([bool]$tag.HadOpen) -HadTypeAction ([bool]$tag.HadType)
+      $maxStepCap = if ($script:agentContinuous) { 240 } else { 6 }
+      $isDone = if ($script:agentContinuous) {
+        ($plan.done -eq $true) -or ($curStep -ge $maxStepCap)
       } else {
+        ($plan.done -eq $true) -or ($acts.Count -eq 0) -or ($curStep -ge $maxStepCap)
+      }
+      if (-not $isDone) {
+        if ($script:agentContinuous -and -not $script:voiceNative.IsRecording) {
+          $script:voiceNative.VadAutoStopEnabled = $true
+          $script:voiceNative.CooldownMs = 550
+          [void]$script:voiceNative.StartRecording()
+        }
+        Start-AdaptiveSettleAndNextStep -Goal $curGoal -CompletedStep $curStep -PreSnap $tag.PreSnap -ExecSummary $combinedSum -HadOpenAction ([bool]$tag.HadOpen) -HadTypeAction ([bool]$tag.HadType) -PlannedWaitMs $plannedWait
+      } else {
+        $script:agentContinuous = $false
+        $script:baseAutopilotGoal = ''
         Update-TrayState
         $script:voiceNative.CooldownMs = 500
         $finalNote = if ($replyTxt) { "Đã nghe: `"$curGoal`"`r`n$replyTxt" } else { "Đã thực hiện xong: $curGoal" }
@@ -2157,6 +2308,68 @@ function Complete-PendingHttpJob($Job) {
 $script:recClockTimer = New-Object System.Windows.Forms.Timer
 $script:recClockTimer.Interval = 75
 $script:recClockTimer.Add_Tick({
+  # Parallel Voice Barge-In completion handler while Continuous Autopilot is running!
+  if ($null -ne $script:bargeInHttpJob) {
+    if ($script:bargeInHttpJob.Completed) {
+      $bJob = $script:bargeInHttpJob
+      $script:bargeInHttpJob = $null
+      if ($script:agentLiveOpen -and $bJob.StatusCode -eq 200 -and $bJob.ResponseBytes -and $bJob.ResponseBytes.Length -gt 0) {
+        try {
+          $bRes = ([System.Text.Encoding]::UTF8.GetString($bJob.ResponseBytes)) | ConvertFrom-Json
+          $bTxt = if ($bRes.text) { ([string]$bRes.text).Trim() } else { '' }
+          $bClean = ($bTxt -replace '[\s\.\,\!\?\-]+', '')
+          if ($bClean.Length -ge 2) {
+            if (Test-StopAutopilotText $bTxt) {
+              $script:agentContinuous = $false
+              $script:baseAutopilotGoal = ''
+              $script:agentAbortRequested = $true
+              Stop-SettleTimer
+              if ($script:pendingHttpJob) { $script:pendingHttpJob.Aborted = $true; $script:pendingHttpJob = $null }
+              Start-LiveAgentListening "Đã dừng Autopilot theo lệnh giọng nói: `"$bTxt`""
+              return
+            } else {
+              # Live tactical steering mid-Autopilot!
+              Stop-SettleTimer
+              if ($script:pendingHttpJob) { $script:pendingHttpJob.Aborted = $true; $script:pendingHttpJob = $null }
+              $script:agentContinuous = $true
+              $baseG = if ($script:baseAutopilotGoal) { $script:baseAutopilotGoal } else { $bTxt }
+              if (-not $script:baseAutopilotGoal) { $script:baseAutopilotGoal = $bTxt }
+              $steeredGoal = "$baseG | Chỉ đạo mới nhất: $bTxt"
+              $script:agentHistory.Add("Chỉ đạo giọng nói: $bTxt")
+              while ($script:agentHistory.Count -gt 6) { $script:agentHistory.RemoveAt(0) }
+              $nextBeat = [Math]::Max(1, $script:currentAutopilotStep + 1)
+              Invoke-LiveAgentStep -Goal $steeredGoal -Step $nextBeat -VerificationNote "Người dùng vừa ra lệnh điều chỉnh trực tiếp: '$bTxt' - hãy ưu tiên thực hiện ngay."
+              return
+            }
+          }
+        } catch {}
+      }
+    }
+  }
+
+  # Parallel Voice Barge-In VAD listener while Continuous Autopilot is running!
+  if ($script:agentLiveOpen -and $script:agentContinuous -and $script:agentStepBusy -and $null -eq $script:bargeInHttpJob) {
+    if (-not $script:voiceNative.IsRecording) {
+      $script:voiceNative.VadAutoStopEnabled = $true
+      $script:voiceNative.CooldownMs = 550
+      [void]$script:voiceNative.StartRecording()
+    } elseif ($script:voiceNative.ConsumeVadTriggered()) {
+      $bWav = $script:voiceNative.StopRecording()
+      $script:voiceNative.VadAutoStopEnabled = $true
+      $script:voiceNative.CooldownMs = 450
+      [void]$script:voiceNative.StartRecording()
+      if ($bWav -and $bWav.Length -ge 1800) {
+        $tok = Get-ControlToken
+        if ($tok) {
+          $winB64 = [SkydiveNative]::GetOpenWindowsVocabularyB64()
+          $audSec = [Math]::Round([Math]::Max(0.4, ($bWav.Length - 44) / 48000.0), 1)
+          $bHdrs = @('X-Audio-Sec', [string]$audSec, 'X-Window-Context-B64', $winB64)
+          $script:bargeInHttpJob = [SkydiveHttpJob]::StartPost('transcribe_bargein', "$baseUrl/api/voice/transcribe", $tok, $baseUrl, 'audio/wav', 'agent', $bWav, 20000, $null, $bHdrs, $false)
+        }
+      }
+    }
+  }
+
   if ($null -ne $script:pendingHttpJob) {
     $job = $script:pendingHttpJob
     if ($job.JobKind -eq 'agent_step' -and -not $job.Completed) {
@@ -2174,7 +2387,12 @@ $script:recClockTimer.Add_Tick({
     } elseif ($job.JobKind -eq 'agent_step') {
       $stNum = if ($job.Tag -and $job.Tag.Step) { [int]$job.Tag.Step } else { 1 }
       $mkCnt = if ($job.Tag -and $null -ne $job.Tag.MarkCount) { [int]$job.Tag.MarkCount } else { 0 }
-      $script:pillTitle.Text = "Bước $stNum ($mkCnt nút UIA) | Đang phân tích màn hình (${elSec}s)..."
+      if ($script:agentContinuous) {
+        $bargeTag = if ($script:voiceNative.HasSpoken) { ' [Đang nghe nói chen...]' } else { '' }
+        $script:pillTitle.Text = "AUTOPILOT Nhịp $stNum$bargeTag | Đang tính nước đi (${elSec}s) - Nói/Esc dừng"
+      } else {
+        $script:pillTitle.Text = "Bước $stNum ($mkCnt nút UIA) | Đang phân tích màn hình (${elSec}s)..."
+      }
     } elseif ($job.JobKind -eq 'transcribe_classic') {
       $script:pillTitle.Text = "Đang xử lý giọng nói (${elSec}s)..."
     }
@@ -2220,8 +2438,10 @@ $script:recClockTimer.Add_Tick({
       $specHint = if ($null -ne $script:speculativeHttpJob) { ' [STT gối đầu]' } else { '' }
       $script:pillTitle.Text = "ĐANG NGHE ($fc khung)$specHint | Ngừng ~0.9s hoặc bấm $hk để chạy"
       if (-not $script:pillRunNow.Visible) {
+        $script:pillAuto.Location = New-Object System.Drawing.Point(463, 9)
+        $script:pillRunNow.Location = New-Object System.Drawing.Point(528, 9)
         $script:pillRunNow.Visible = $true
-        $script:pillTitle.Size = New-Object System.Drawing.Size(430, 20)
+        $script:pillTitle.Size = New-Object System.Drawing.Size(424, 20)
       }
     } else {
       $script:pillDot.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#10B981')
@@ -2247,6 +2467,7 @@ function Resolve-HotkeySpec([string]$Preset) {
     'Alt+Q'            { return @{ Mods = [uint32]0x4001; Vk = [uint32]0x51 } }
     'Alt+Backquote'    { return @{ Mods = [uint32]0x4001; Vk = [uint32]0xC0 } }
     'Ctrl+Shift+Space' { return @{ Mods = [uint32]0x4006; Vk = [uint32]0x20 } }
+    'F9'               { return @{ Mods = [uint32]0x4000; Vk = [uint32]0x78 } }
     default            { return @{ Mods = [uint32]0x4000; Vk = [uint32]0x78 } }
   }
 }
@@ -2264,16 +2485,21 @@ function Sync-HotkeyRegistration {
   }
 }
 
-function Invoke-Win32AgentActions($Actions, $UiMarkMap = $null) {
+function Invoke-Win32AgentActions($Actions, $UiMarkMap = $null, [ref]$PlannedWaitMs = ([ref]0)) {
   if (-not $Actions) { return '' }
   $summaries = New-Object System.Collections.Generic.List[string]
   $prevClip = $null
   $clipTouched = $false
-  foreach ($a in @($Actions)) {
+  $actArr = @($Actions)
+  for ($actIdx = 0; $actIdx -lt $actArr.Count; $actIdx++) {
+    $a = $actArr[$actIdx]
     if ($script:agentAbortRequested -or -not $script:agentLiveOpen) { break }
     $kind = if ($a.kind) { ([string]$a.kind).Trim().ToLowerInvariant() } else { '' }
     $argStr = if ($null -ne $a.arg) { [string]$a.arg } else { '' }
     $numVal = if ($null -ne $a.num) { [int]$a.num } else { 0 }
+    if ($script:voiceNative.IsRecording -and $kind -ne 'wait') {
+      $script:voiceNative.CooldownMs = 550
+    }
     switch ($kind) {
       'click_id' {
         if ($UiMarkMap -and $numVal -gt 0 -and $UiMarkMap.ContainsKey($numVal)) {
@@ -2382,9 +2608,16 @@ function Invoke-Win32AgentActions($Actions, $UiMarkMap = $null) {
         }
       }
       'wait' {
-        $wMs = if ($numVal -gt 0) { [Math]::Max(40, [Math]::Min(2500, $numVal)) } else { 250 }
+        $maxW = if ($script:agentContinuous) { 6000 } else { 2500 }
+        $defW = if ($script:agentContinuous) { 3000 } else { 250 }
+        $wMs = if ($numVal -gt 0) { [Math]::Max(40, [Math]::Min($maxW, $numVal)) } else { $defW }
         $summaries.Add("wait(${wMs}ms)")
-        Start-Sleep -Milliseconds $wMs
+        $isLastAct = ($actIdx -ge ($actArr.Count - 1))
+        if ($isLastAct -and $wMs -ge 350 -and $null -ne $PlannedWaitMs) {
+          if ($wMs -gt [int]$PlannedWaitMs.Value) { $PlannedWaitMs.Value = $wMs }
+        } else {
+          Start-Sleep -Milliseconds ([Math]::Min(600, $wMs))
+        }
       }
     }
   }
@@ -2406,8 +2639,14 @@ function Invoke-Win32AgentActions($Actions, $UiMarkMap = $null) {
 function Start-LiveAgentListening([string]$DetailBody = '') {
   if (-not $script:agentLiveOpen) { return }
   Stop-SettleTimer
+  if ($script:bargeInHttpJob) { $script:bargeInHttpJob.Aborted = $true }
   $script:pendingHttpJob = $null
   $script:speculativeHttpJob = $null
+  $script:bargeInHttpJob = $null
+  $script:agentContinuous = $false
+  $script:baseAutopilotGoal = ''
+  $script:currentAutopilotStep = 0
+  $script:consecutiveAgentErrors = 0
   $script:agentStepBusy = $false
   $script:voiceBusy = $false
   $script:agentAbortRequested = $false
@@ -2440,8 +2679,14 @@ function Stop-LiveAgentSession([string]$ReasonMsg = 'Đã tắt phiên Live Skyd
   Stop-SettleTimer
   if ($script:pendingHttpJob) { $script:pendingHttpJob.Aborted = $true }
   if ($script:speculativeHttpJob) { $script:speculativeHttpJob.Aborted = $true }
+  if ($script:bargeInHttpJob) { $script:bargeInHttpJob.Aborted = $true }
   $script:pendingHttpJob = $null
   $script:speculativeHttpJob = $null
+  $script:bargeInHttpJob = $null
+  $script:agentContinuous = $false
+  $script:baseAutopilotGoal = ''
+  $script:currentAutopilotStep = 0
+  $script:consecutiveAgentErrors = 0
   $script:agentLiveOpen = $false
   $script:agentStepBusy = $false
   $script:voiceBusy = $false
@@ -2498,12 +2743,14 @@ function Invoke-LiveAgentStep(
 
   $goalShort = if ($Goal.Length -gt 42) { $Goal.Substring(0, 42) + '...' } else { $Goal }
   $mkCount = $uiMarkDtos.Count
-  Show-VoicePill "Bước $Step ($mkCount nút UIA) | Đang xử lý: $goalShort" '#F59E0B' "Đã nghe: `"$Goal`"" 0
+  $stepPrefix = if ($script:agentContinuous) { "AUTOPILOT Nhịp $Step ($mkCount nút UIA)" } else { "Bước $Step ($mkCount nút UIA)" }
+  Show-VoicePill "$stepPrefix | Đang xử lý: $goalShort" '#F59E0B' "Đã nghe: `"$Goal`"" 0
 
   $bodyObj = @{
     goal              = $Goal
     step              = $Step
-    maxSteps          = 6
+    maxSteps          = $(if ($script:agentContinuous) { 240 } else { 6 })
+    continuous        = [bool]$script:agentContinuous
     fromSpeculative   = [bool]$FromSpeculative
     audioSec          = $AudioSec
     monitorIndex      = [int]$snap.MonitorIndex
@@ -2519,6 +2766,7 @@ function Invoke-LiveAgentStep(
     subgoals          = @($script:agentSubgoals)
     verificationNote  = $VerificationNote
     history           = @($script:agentHistory)
+    recentReplies     = @($script:recentAgentReplies)
   }
   $jsonBytes = [System.Text.Encoding]::UTF8.GetBytes(($bodyObj | ConvertTo-Json -Depth 7 -Compress))
   $stepTag = @{
@@ -2531,6 +2779,7 @@ function Invoke-LiveAgentStep(
     EarlySummaries = (New-Object System.Collections.Generic.List[string])
     HadOpen        = $false
     HadType        = $false
+    PlannedWaitMs  = 0
     FinalEvent     = $null
   }
   $script:pendingHttpJob = [SkydiveHttpJob]::StartPost(
@@ -2602,7 +2851,12 @@ function Start-VoiceCapture {
     $script:agentLiveOpen = $true
     $script:screenRing.Clear()
     $script:agentHistory.Clear()
+    $script:recentAgentReplies.Clear()
     $script:agentSubgoals = @()
+    $script:agentContinuous = $false
+    $script:baseAutopilotGoal = ''
+    $script:currentAutopilotStep = 0
+    $script:consecutiveAgentErrors = 0
     Start-LiveAgentListening ''
     return
   }
@@ -2651,11 +2905,45 @@ function Stop-VoiceCapture([bool]$Cancel = $false) {
   $script:recClockTimer.Start()
 }
 
+function Stop-ActiveAgentExecution([string]$ListenNote = 'Đã dừng thao tác hiện tại - Sẵn sàng nghe lệnh mới.') {
+  $script:agentAbortRequested = $true
+  $script:agentContinuous = $false
+  $script:baseAutopilotGoal = ''
+  Stop-SettleTimer
+  if ($script:pendingHttpJob) { $script:pendingHttpJob.Aborted = $true; $script:pendingHttpJob = $null }
+  if ($script:bargeInHttpJob) { $script:bargeInHttpJob.Aborted = $true; $script:bargeInHttpJob = $null }
+  Start-LiveAgentListening $ListenNote
+}
+
+function Flush-BargeInUtteranceNow {
+  if (-not ($script:agentLiveOpen -and $script:agentContinuous -and $script:agentStepBusy)) { return $false }
+  if ($null -ne $script:bargeInHttpJob -or -not $script:voiceNative.IsRecording -or -not $script:voiceNative.HasSpoken) { return $false }
+  $bWav = $script:voiceNative.StopRecording()
+  $script:voiceNative.VadAutoStopEnabled = $true
+  $script:voiceNative.CooldownMs = 450
+  [void]$script:voiceNative.StartRecording()
+  if ($bWav -and $bWav.Length -ge 1800) {
+    $tok = Get-ControlToken
+    if ($tok) {
+      $winB64 = [SkydiveNative]::GetOpenWindowsVocabularyB64()
+      $audSec = [Math]::Round([Math]::Max(0.4, ($bWav.Length - 44) / 48000.0), 1)
+      $bHdrs = @('X-Audio-Sec', [string]$audSec, 'X-Window-Context-B64', $winB64)
+      $script:bargeInHttpJob = [SkydiveHttpJob]::StartPost('transcribe_bargein', "$baseUrl/api/voice/transcribe", $tok, $baseUrl, 'audio/wav', 'agent', $bWav, 20000, $null, $bHdrs, $false)
+      return $true
+    }
+  }
+  return $false
+}
+
 function Toggle-VoiceCapture {
   if ($script:voiceMode -eq 'agent') {
     if ($script:agentLiveOpen) {
       if (-not $script:agentStepBusy -and $script:voiceNative.IsRecording -and $script:voiceNative.HasSpoken) {
         Submit-LiveAgentUtterance
+      } elseif (Flush-BargeInUtteranceNow) {
+        return
+      } elseif ($script:agentContinuous -and $script:agentStepBusy) {
+        Stop-ActiveAgentExecution 'Đã dừng Autopilot - Sẵn sàng nghe lệnh mới.'
       } else {
         Stop-LiveAgentSession
       }
@@ -2672,6 +2960,19 @@ function Toggle-VoiceCapture {
   }
 }
 
+$script:pillAuto.Add_Click({
+  if ($script:agentContinuous -and $script:agentStepBusy) {
+    $script:agentContinuous = $false
+    $script:autopilotForceMode = $false
+    $script:baseAutopilotGoal = ''
+    Sync-PillAutoBadge
+    $script:pillTitle.Text = 'Đã tắt lặp Autopilot - Sẽ dừng sau nhịp hiện tại'
+  } else {
+    $script:autopilotForceMode = -not $script:autopilotForceMode
+    Sync-PillAutoBadge
+  }
+})
+
 $script:pillRunNow.Add_Click({
   if ($script:agentLiveOpen -and $script:voiceNative.IsRecording -and -not $script:agentStepBusy) {
     Submit-LiveAgentUtterance
@@ -2681,11 +2982,7 @@ $script:pillRunNow.Add_Click({
 $script:pillClose.Add_Click({
   if ($script:agentLiveOpen) {
     if ($script:agentStepBusy) {
-      $script:agentAbortRequested = $true
-      Stop-SettleTimer
-      if ($script:pendingHttpJob) { $script:pendingHttpJob.Aborted = $true }
-      $script:pendingHttpJob = $null
-      Start-LiveAgentListening 'Đã dừng thao tác hiện tại - Sẵn sàng nghe lệnh mới.'
+      Stop-ActiveAgentExecution 'Đã dừng thao tác hiện tại - Sẵn sàng nghe lệnh mới.'
     } else {
       Stop-LiveAgentSession
     }
@@ -2705,11 +3002,7 @@ $script:voiceNative.add_HotKeyPressed({
   } elseif ($hotkeyId -eq $script:HOTKEY_ID_ESC) {
     if ($script:agentLiveOpen) {
       if ($script:agentStepBusy) {
-        $script:agentAbortRequested = $true
-        Stop-SettleTimer
-        if ($script:pendingHttpJob) { $script:pendingHttpJob.Aborted = $true }
-        $script:pendingHttpJob = $null
-        Start-LiveAgentListening 'Đã dừng thao tác hiện tại (Esc) - Sẵn sàng nghe lệnh mới.'
+        Stop-ActiveAgentExecution 'Đã dừng thao tác hiện tại (Esc) - Sẵn sàng nghe lệnh mới.'
       } else {
         Stop-LiveAgentSession
       }
@@ -2726,7 +3019,7 @@ $miTrigger.Font = New-Object System.Drawing.Font($miTrigger.Font, [System.Drawin
 $miTrigger.Add_Click({ Toggle-VoiceCapture })
 
 $miModeMenu = New-Object System.Windows.Forms.ToolStripMenuItem('Chế độ hoạt động')
-$miModeAgent = New-Object System.Windows.Forms.ToolStripMenuItem('Skydive Agent (UIA Set-of-Mark + Multi-Step 6 bước)')
+$miModeAgent = New-Object System.Windows.Forms.ToolStripMenuItem('Skydive Agent (UIA Set-of-Mark + Autopilot liên tục)')
 $miModeAgent.Checked = $true
 $miModeAgent.Add_Click({ if (Invoke-AgentApi '/api/settings' @{ voiceMode = 'agent' }) { Update-TrayState } })
 
@@ -2766,6 +3059,12 @@ foreach ($opt in $hkOptions) {
   [void]$miHkMenu.DropDownItems.Add($it)
 }
 
+$script:miAutopilotForce = New-Object System.Windows.Forms.ToolStripMenuItem('Luôn bật Autopilot liên tục cho mọi lệnh')
+$script:miAutopilotForce.Add_Click({
+  $script:autopilotForceMode = -not $script:autopilotForceMode
+  Sync-PillAutoBadge
+})
+
 $miClearCtx = New-Object System.Windows.Forms.ToolStripMenuItem('Xóa bộ nhớ ngữ cảnh phiên')
 $miClearCtx.Add_Click({
   if (Invoke-AgentApi '/api/session/clear' @{}) {
@@ -2797,6 +3096,7 @@ $menu.Items.AddRange(@(
   $miOpen,
   (New-Object System.Windows.Forms.ToolStripSeparator),
   $miModeMenu,
+  $script:miAutopilotForce,
   $miHkMenu,
   $miClearCtx,
   (New-Object System.Windows.Forms.ToolStripSeparator),
@@ -2841,7 +3141,7 @@ function Update-TrayState {
   $cnt = if ($st.stats -and $null -ne $st.stats.totalCount) { [int]$st.stats.totalCount } else { 0 }
   $miHeader.Text = "$provTag | Phím: $($script:hotkeyPreset) | $cnt lượt"
 
-  $tip = "Skydive v1.1 | $provTag | Phím $($script:hotkeyPreset)"
+  $tip = "Skydive v1.2 | $provTag | Phím $($script:hotkeyPreset)"
   if ($tip.Length -gt 63) { $tip = $tip.Substring(0, 63) }
   $notify.Text = $tip
 
@@ -2868,8 +3168,8 @@ Start-Sleep -Milliseconds 1000
 Update-TrayState
 $notify.ShowBalloonTip(
   2800,
-  'Skydive Desktop Agent v1.1 đang chạy',
-  "Bấm phím $($script:hotkeyPreset) để bật Live UIA Set-of-Mark + Giọng nói gối đầu hoặc nháy đúp mở Bảng điều khiển.",
+  'Skydive Desktop Agent v1.2 đang chạy',
+  "Bấm phím $($script:hotkeyPreset) để bật Live UIA Set-of-Mark + Autopilot tự hành hoặc nháy đúp mở Bảng điều khiển.",
   [System.Windows.Forms.ToolTipIcon]::Info
 )
 

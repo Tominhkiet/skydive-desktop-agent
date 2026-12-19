@@ -3,7 +3,7 @@
 Real-time hands-free voice + Win32 UIAutomation Set-of-Mark (`[#ID]`) + Multi-Step Screen-Aware Computer-Use Agent for Windows.
 Zero external npm dependencies (runs directly on Node.js 20+ and native Windows PowerShell / `.NET` / Win32 APIs).
 
-## Key Capabilities (v1.1.0)
+## Key Capabilities (v1.2.0)
 
 ### 1. Precision Screen & Voice Recognition
 - **Win32 UIAutomation + Set-of-Mark (`[#ID]` Pixel-Exact Grounding)**:
@@ -16,7 +16,10 @@ Zero external npm dependencies (runs directly on Node.js 20+ and native Windows 
   - Records hardware `48,000 Hz Stereo`, selects the highest-SNR non-phase-cancelled channel, applies a 3-tap FIR low-pass filter to `24,000 Hz`, and normalizes speech via 95th-percentile AGC with soft-knee limiting.
   - Floating HUD pill is excluded from screen capture via `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so the agent never sees or clicks its own overlay.
 
-### 2. Autonomous Multi-Step Task Engine
+### 2. Autonomous Multi-Step & Continuous Autopilot Engine
+- **Command-Triggered Continuous Autopilot + Voice Barge-In**:
+  - Automatically enters an unbounded watch-and-act loop (`up to 240 beats` with sliding `O(1)` tactical memory) when commanded to play a game continuously or monitor the screen until completion (or toggled manually via the HUD `Auto` pill button).
+  - Supports non-blocking observation waits (`wait(3000..6000ms)`) during game combat/loading phases without freezing the UI, DirectX-friendly drag/click hold timings, and **live parallel Voice Barge-In** so you can speak mid-run (`"dừng lại"` to stop or `"lên cấp 6 đi"` to steer strategy immediately).
 - **Adaptive Screen-Settle Gate (`16x16` Luminance Diff)**:
   - Dynamically waits between multi-step actions (`up to 6-8 steps` with structured `subgoals` tracking) until newly opened pages/apps render and visually stabilize (`~260ms` for fast UI clicks, up to `3.4s` for heavy web page loads) — eliminating blank-screen premature clicks.
 - **Post-Action Focus & Diff Self-Verification**:

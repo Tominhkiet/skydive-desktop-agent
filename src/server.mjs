@@ -39,7 +39,7 @@ loadDotEnv(join(ROOT_DIR, '.env'));
 
 const PORT = Math.max(1024, Math.min(65535, Number.parseInt(process.env.PORT || '17890', 10) || 17890));
 const HOST = process.env.HOST || '127.0.0.1';
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const INSTANCE_ID = randomBytes(8).toString('hex');
 const CONTROL_TOKEN = randomBytes(24).toString('base64url');
 
@@ -156,6 +156,7 @@ const runtimeStats = {
   speculativeHits: 0,
   fastPathHits: 0,
   earlyStreamActions: 0,
+  continuousSteps: 0,
   lastItem: null,
   recentItems: [],
   sessionTurns: [],
@@ -181,6 +182,8 @@ function buildStatusPayload() {
       speculativeEarlyStt: true,
       expandedFastRouter: true,
       streamingFirstAction: true,
+      continuousAutopilot: true,
+      voiceBargeIn: true,
     },
     provider: {
       configured: prov.configuredProvider,
@@ -205,6 +208,7 @@ function buildStatusPayload() {
       speculativeHits: runtimeStats.speculativeHits,
       fastPathHits: runtimeStats.fastPathHits,
       earlyStreamActions: runtimeStats.earlyStreamActions,
+      continuousSteps: runtimeStats.continuousSteps,
       lastItem: runtimeStats.lastItem,
       recentItems: runtimeStats.recentItems,
       sessionTurns: runtimeStats.sessionTurns,
@@ -452,8 +456,9 @@ const AGENT_SYSTEM_PROMPT =
   '  + key: nhấn tổ hợp phím trong arg (ví dụ "ctrl+l", "ctrl+t", "ctrl+w", "enter", "esc", "space", "volume_up").\n' +
   '  + open: mở thẳng URL hoặc ứng dụng trong arg (ví dụ "https://www.youtube.com/", "https://mail.google.com/", "notepad.exe"). Nếu người dùng CHỈ yêu cầu mở trang/app đơn thuần, đặt `done=true` ngay; nếu người dùng yêu cầu chuỗi nhiều bước ("Mở X rồi làm Y"), đặt `done=false` và liệt kê rõ các bước trong `subgoals` để Bước 2 tiếp tục sau khi màn hình tự động chờ tải xong.\n' +
   '  + wait: chờ thêm num mili-giây.\n' +
-  '- QUY TẮC MULTI-STEP, TỰ SỬA SAI & CHỐNG LẶP VÒNG:\n' +
+  '- QUY TẮC MULTI-STEP, AUTOPILOT LIÊN TỤC, TỰ SỬA SAI & CHỐNG LẶP VÒNG:\n' +
   '  + Đọc kỹ phản hồi kiểm chứng sau thao tác trong Lịch sử (ví dụ `diff=0` hoặc `chưa focus ô nhập`) để đổi sang `#ID` / tọa độ đúng ở bước kế, KHÔNG lặp lại y hệt tọa độ vừa trượt.\n' +
+  '  + Khi đang ở CHẾ ĐỘ AUTOPILOT TỰ HÀNH LIÊN TỤC (ví dụ tự chơi game Đấu Trường Chân Lý / TFT hoặc canh màn hình): TUYỆT ĐỐI KHÔNG tự đặt `done=true` giữa trận và KHÔNG nói rằng bạn chỉ thao tác được từng đợt. Trong pha giao tranh hoặc chờ qua vòng chưa cần bấm ngay, hãy xuất `actions=[{"kind":"wait","x":0,"y":0,"toX":0,"toY":0,"arg":"","num":3200}]` với `done=false` để hệ thống tự chờ không khóa luồng rồi chụp khung hình vòng mới chơi tiếp. Trong TFT có thể dùng phím "d" (đổi shop/roll), "f" (mua XP lên cấp), `drag` kéo trang bị/tướng lên sân, `click` mua tướng ở cửa hàng dưới màn hình.\n' +
   '  + Đọc phần "Ngữ cảnh các câu hội thoại gần nhất trong phiên" để hiểu đại từ liên tiếp ("nó", "mở chưa?", "bài đầu tiên", "đóng nó đi").\n' +
   '  + TUYỆT ĐỐI KHÔNG bấm "win+tab" hay "ctrl+alt+tab" trừ khi người dùng yêu cầu mở Task View.\n' +
   '  + Không dùng biểu tượng cảm xúc trong `reply`.';
@@ -826,7 +831,30 @@ function makeAction(kind, { x = 0, y = 0, toX = 0, toY = 0, arg = '', num = 0 } 
   return { kind, x, y, toX, toY, arg, num };
 }
 
+export function isStopAutopilotCommand(rawText) {
+  const t = String(rawText || '').trim();
+  if (!t || /\bnhạc\b/iu.test(t)) return false;
+  return /^(?:(?:alo|ê|ok|oke|rồi|thôi)\s*,?\s*)*(?:dừng(?:\s+lại)?|ngừng(?:\s+lại|\s+chơi|\s+thao\s+tác)?|thôi(?:\s+đi|\s+nha|\s+nhé|\s+khỏi|\s+nghỉ|\s+dừng|\s+đừng\s+(?:chơi|làm|bấm)\s+nữa)?|nghỉ(?:\s+đi|\s+nha|\s+tay|\s+chơi)?|đừng\s+(?:chơi|bấm|làm)\s+nữa|tắt\s+auto(?:pilot)?|tắt\s+chế\s+độ\s+liên\s+tục|đủ\s+rồi|stop(?:\s+playing|\s+now|\s+autopilot)?|pause|cancel|abort)(?:\s+(?:đi|nha|nhé|cho\s+tao|liền|ngay))?[\s.,!?]*$/iu.test(t);
+}
+
+export function detectContinuousAgentIntent(rawText) {
+  const t = String(rawText || '').trim();
+  if (!t || isStopAutopilotCommand(t)) return false;
+  return /\b(?:chơi\s+(?:game|tiếp|liên\s+tục|đi|luôn|hết\s+trận|cho\s+tao|giúp\s+tao|tft|đấu\s+trường)|tự\s+(?:chơi|đánh|thao\s+tác|chạy|hoạt\s+động)|đánh\s+(?:tiếp|hết\s+trận|trận\s+này)|leo\s+rank|top\s*[1234]|đừng\s+afk|\bafk\b|liên\s+tục|treo\s+máy|canh\s+(?:màn\s+hình|trận|game|cho\s+tới)|theo\s+dõi\s+liên\s+tục|(?:làm|chạy|chơi|bấm|canh)\s+cho\s+(?:tới|đến)\s+khi|đừng\s+(?:dừng|nghỉ|ngừng)|autopilot|auto[\s-]*play|keep\s+(?:playing|going|running)|play\s+(?:the\s+game|continuously))\b/iu.test(t);
+}
+
 export function tryInstantFastPath(goal) {
+  if (isStopAutopilotCommand(goal)) {
+    return {
+      done: true,
+      stopAutopilot: true,
+      continuous: false,
+      reply: 'Đã dừng chế độ tự hành liên tục theo lệnh của bạn.',
+      subgoals: [],
+      actions: [],
+    };
+  }
+  if (detectContinuousAgentIntent(goal)) return null;
   const cleanGoal = String(goal || '')
     .replace(/^[\s,\.\!\?\-]+|[\s,\.\!\?\-]+$/g, '')
     .replace(/^(?:alo|ê|ơi|này|ok|oke|rồi\s+ok|rồi\s+oke|rồi|hãy|làm\s+ơn|ý\s+là|mày(?:\s+ơi)?|giúp\s+tao|cho\s+tao|please)\s*,?\s*/iu, '')
@@ -1050,24 +1078,29 @@ export function tryInstantFastPath(goal) {
   return null;
 }
 
-function buildAntiLoopContext(hist, goal) {
+function buildAntiLoopContext(hist, goal, { isContinuous = false, verificationNote = '' } = {}) {
   const prevClicks = [];
   const prevClickIds = new Set();
   const prevKeys = new Set();
   const prevOpens = new Set();
-  // Only treat clicks/IDs from steps where screen did NOT change (or immediately preceding identical action) as blocked,
-  // plus always block repeating identical open() or win+tab!
-  const histText = hist.join(' | ');
+  const prevStepNoChange = /CHƯA thay đổi \(diff=0\)/i.test(verificationNote);
+  const antiLoopHistSlice = isContinuous
+    ? (prevStepNoChange ? hist.slice(-1) : [])
+    : hist;
+  const histText = antiLoopHistSlice.join(' | ');
+  const allHistText = hist.join(' | ');
   for (const cm of histText.matchAll(/(?:double_click|right_click|click)\((\d+),(\d+)\)/gi)) {
     prevClicks.push([Number(cm[1]), Number(cm[2])]);
   }
   for (const im of histText.matchAll(/click_id\(#(\d+)/gi)) {
     prevClickIds.add(Number(im[1]));
   }
-  for (const km of histText.matchAll(/key\(([^)]+)\)/gi)) {
-    prevKeys.add(km[1].trim().toLowerCase());
+  if (!isContinuous) {
+    for (const km of histText.matchAll(/key\(([^)]+)\)/gi)) {
+      prevKeys.add(km[1].trim().toLowerCase());
+    }
   }
-  for (const om of histText.matchAll(/open\(([^)]+)\)/gi)) {
+  for (const om of allHistText.matchAll(/open\(([^)]+)\)/gi)) {
     prevOpens.add(om[1].trim().toLowerCase().replace(/\/+$/, ''));
   }
 
@@ -1076,14 +1109,19 @@ function buildAntiLoopContext(hist, goal) {
     const k = String(a.kind || '').trim().toLowerCase();
     if (!VALID_ACTION_KINDS.has(k)) return { allowed: false, blocked: false };
     const argVal = String(a.arg || '').trim();
-    const numVal = Math.trunc(Number(a.num) || 0);
+    let numVal = Math.trunc(Number(a.num) || 0);
+    if (k === 'wait') {
+      numVal = isContinuous
+        ? Math.max(500, Math.min(6000, numVal > 0 ? numVal : 3000))
+        : Math.max(40, Math.min(2500, numVal > 0 ? numVal : 250));
+    }
 
     if (k === 'key') {
       const kl = argVal.toLowerCase();
       if ((kl === 'win+tab' || kl === 'ctrl+alt+tab') && (hist.length > 0 || !/\b(?:task\s*view|cửa\s+sổ)\b/i.test(goal))) {
         return { allowed: false, blocked: true };
       }
-      if (prevKeys.has(kl) && kl !== 'enter' && kl !== 'tab' && kl !== 'backspace' && !kl.startsWith('volume_')) {
+      if (!isContinuous && prevKeys.has(kl) && kl !== 'enter' && kl !== 'tab' && kl !== 'backspace' && !kl.startsWith('volume_')) {
         return { allowed: false, blocked: true };
       }
     } else if (k === 'open') {
@@ -1099,10 +1137,11 @@ function buildAntiLoopContext(hist, goal) {
     } else if (k === 'click' || k === 'double_click' || k === 'right_click') {
       const ax = Number(a.x) || 0;
       const ay = Number(a.y) || 0;
+      const rad = isContinuous ? 16 : 24;
       if (numVal > 0 && prevClickIds.has(numVal)) {
         return { allowed: false, blocked: true };
       }
-      if (numVal <= 0 && prevClicks.some(([px, py]) => Math.hypot(ax - px, ay - py) <= 24)) {
+      if (numVal <= 0 && prevClicks.some(([px, py]) => Math.hypot(ax - px, ay - py) <= rad)) {
         return { allowed: false, blocked: true };
       }
     }
@@ -1329,10 +1368,17 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    const step = Math.max(1, Math.min(8, Number(payload.step) || 1));
-    const maxSteps = Math.max(1, Math.min(8, Number(payload.maxSteps) || 6));
+    const isContinuous = !isStopAutopilotCommand(goal) && (Boolean(payload.continuous) || detectContinuousAgentIntent(goal));
+    const step = Math.max(1, Math.min(500, Number(payload.step) || 1));
+    const maxSteps = isContinuous
+      ? Math.max(20, Math.min(500, Number(payload.maxSteps) || 240))
+      : Math.max(1, Math.min(12, Number(payload.maxSteps) || 6));
     const fromSpeculative = Boolean(payload.fromSpeculative);
     const speculativeAudioSec = Math.max(0, Number(payload.audioSec) || 0);
+
+    if (isContinuous) {
+      runtimeStats.continuousSteps += 1;
+    }
 
     if (step === 1 && fromSpeculative) {
       runtimeStats.speculativeHits += 1;
@@ -1376,6 +1422,8 @@ const server = http.createServer(async (req, res) => {
           step: 1,
           reply: fastHit.reply,
           done: Boolean(fastHit.done),
+          continuous: false,
+          stopAutopilot: Boolean(fastHit.stopAutopilot),
           fastPath: true,
           subgoals: fastHit.subgoals || [],
           actions: fastHit.actions,
@@ -1422,7 +1470,10 @@ const server = http.createServer(async (req, res) => {
           }))
       : [];
     const hist = Array.isArray(payload.history)
-      ? payload.history.map(x => String(x || '').trim()).filter(Boolean).slice(-8)
+      ? payload.history.map(x => String(x || '').trim()).filter(Boolean).slice(isContinuous ? -6 : -8)
+      : [];
+    const recentReplies = Array.isArray(payload.recentReplies)
+      ? payload.recentReplies.map(x => String(x || '').trim()).filter(Boolean).slice(-3)
       : [];
     const prevSubgoals = Array.isArray(payload.subgoals)
       ? payload.subgoals
@@ -1449,21 +1500,35 @@ const server = http.createServer(async (req, res) => {
         prevSubgoals.map((sg, idx) => `  ${idx + 1}. [${sg.done ? 'DONE' : 'PENDING'}] ${sg.title}`).join('\n') + '\n'
       : '';
 
+    const recentTacticsBlock = (isContinuous && recentReplies.length > 0)
+      ? 'Trạng thái / Chiến thuật các nhịp gần nhất:\n' +
+        recentReplies.map(r => `  - ${r}`).join('\n') + '\n'
+      : '';
+
     const verifyBlock = verificationNote
       ? `Kiểm chứng hậu thao tác ngay trước bước này: ${verificationNote}\n`
       : '';
 
+    const stepHeaderLine = isContinuous
+      ? `Chế độ: AUTOPILOT TỰ HÀNH LIÊN TỤC (Nhịp #${step}, trần an toàn ${maxSteps}) | Màn hình #${monIdx + 1} (${sw}x${sh})${activeWinTitle ? ` | Cửa sổ Foreground: "${activeWinTitle}"` : ''} | Chuột (0..1000): (${normCurX}, ${normCurY})\n`
+      : `Bước: ${step}/${maxSteps} | Màn hình #${monIdx + 1} (${sw}x${sh})${activeWinTitle ? ` | Cửa sổ Foreground: "${activeWinTitle}"` : ''} | Chuột (0..1000): (${normCurX}, ${normCurY})\n`;
+
     const userPromptText =
       priorTurnsBlock +
       `Yêu cầu hiện tại của người dùng: "${goal}"\n` +
-      `Bước: ${step}/${maxSteps} | Màn hình #${monIdx + 1} (${sw}x${sh})${activeWinTitle ? ` | Cửa sổ Foreground: "${activeWinTitle}"` : ''} | Chuột (0..1000): (${normCurX}, ${normCurY})\n` +
-      `Lịch sử thao tác trong câu này: ${hist.length ? hist.join(' -> ') : '(bước đầu tiên)'}\n` +
+      stepHeaderLine +
+      `Lịch sử thao tác gần nhất: ${hist.length ? hist.join(' -> ') : '(nhịp đầu tiên)'}\n` +
+      recentTacticsBlock +
       verifyBlock +
       subgoalBlock +
       uiaBlock +
-      (step >= maxSteps ? 'Đây là bước cuối cùng, bắt buộc đặt done=true và tóm tắt kết quả.' : '');
+      (isContinuous
+        ? (step >= maxSteps
+            ? 'Đã chạm trần an toàn của phiên tự hành, bắt buộc đặt done=true và tóm tắt trạng thái.'
+            : 'CHẾ ĐỘ AUTOPILOT ĐANG BẬT: Giữ `done=false` để tiếp tục chơi/canh màn hình liên tục qua các vòng tiếp theo! Nếu đang giao tranh hoặc chờ tải chưa cần bấm ngay, xuất action `wait` với `num=3200` và `done=false`. Chỉ đặt `done=true` khi trận đấu/nhiệm vụ đã kết thúc hoàn toàn.')
+        : (step >= maxSteps ? 'Đây là bước cuối cùng, bắt buộc đặt done=true và tóm tắt kết quả.' : ''));
 
-    const antiLoop = buildAntiLoopContext(hist, goal);
+    const antiLoop = buildAntiLoopContext(hist, goal, { isContinuous, verificationNote });
     const earlyDispatched = [];
     let inspectedRawCount = 0;
     let loopBlocked = false;
@@ -1542,7 +1607,7 @@ const server = http.createServer(async (req, res) => {
         : prevSubgoals;
 
       const rawActions = Array.isArray(plan.actions) ? plan.actions.slice(0, 6) : [];
-      const freshAntiLoop = buildAntiLoopContext(hist, goal);
+      const freshAntiLoop = buildAntiLoopContext(hist, goal, { isContinuous, verificationNote });
       const actions = [];
 
       if (earlyDispatched.length > 0) {
@@ -1564,13 +1629,19 @@ const server = http.createServer(async (req, res) => {
       const nonWaitActions = actions.filter(a => a.kind !== 'wait');
       const onlyOpen = nonWaitActions.length > 0 && nonWaitActions.every(a => a.kind === 'open');
       const hasMultiStepIntent =
+        isContinuous ||
         /\b(?:rồi|sau\s+đó|xong(?:\s+rồi)?|tiếp\s+theo|then|soạn|gửi|điền|viết|bấm\s+vào|chọn|phát\s+bài)\b/iu.test(goal) ||
         outSubgoals.some(sg => !sg.done);
       let done = Boolean(plan.done);
-      if (step >= maxSteps || loopBlocked || nonWaitActions.length === 0 || (onlyOpen && !hasMultiStepIntent)) {
+      if (isContinuous) {
+        if (step >= maxSteps) done = true;
+        if (!done && actions.length === 0) {
+          actions.push(makeAction('wait', { num: 2800 }));
+        }
+      } else if (step >= maxSteps || loopBlocked || nonWaitActions.length === 0 || (onlyOpen && !hasMultiStepIntent)) {
         done = true;
       }
-      const finalActions = done && earlyDispatched.length === 0 ? nonWaitActions : actions;
+      const finalActions = (!isContinuous && done && earlyDispatched.length === 0) ? nonWaitActions : actions;
       const durationMs = Math.max(1, Date.now() - t0);
 
       recordSessionTurn(goal, reply, finalActions);
@@ -1599,6 +1670,7 @@ const server = http.createServer(async (req, res) => {
         step,
         reply,
         done,
+        continuous: isContinuous,
         subgoals: outSubgoals,
         actions: finalActions,
         earlyCount: earlyDispatched.length,

@@ -222,7 +222,7 @@
     <header>
       <div class="brand">
         <h1>Skydive Desktop Agent <small style="font-weight:500;color:var(--muted)">v__SKYDIVE_VERSION__</small></h1>
-        <p>UIA Set-of-Mark [#ID] + Multi-Monitor Focus Crop + Chuỗi 6 bước tự chờ tải trang + STT gối đầu 2 pha &amp; Stream thực thi sớm</p>
+        <p>UIA Set-of-Mark [#ID] + Continuous Autopilot 240 nhịp + Voice Barge-In nói chen thời gian thực + STT gối đầu 2 pha &amp; Stream sớm</p>
       </div>
       <span id="providerBadge" class="badge">ĐANG KẾT NỐI...</span>
     </header>
@@ -332,8 +332,8 @@
             <strong id="kpiFast">0 / 0</strong>
           </div>
           <div class="kpi">
-            <span>STT gối đầu / Ngữ cảnh</span>
-            <strong id="kpiContext">0 / 0</strong>
+            <span>STT gối đầu / Autopilot</span>
+            <strong id="kpiContext">0 / 0 nhịp</strong>
           </div>
         </div>
 
@@ -419,7 +419,7 @@
       $('kpiCount').textContent = String(s.totalCount || 0);
       $('kpiAudio').textContent = (s.totalAudioSec || 0) + 's';
       $('kpiFast').textContent = String(s.fastPathHits || 0) + ' / ' + String(s.earlyStreamActions || 0);
-      $('kpiContext').textContent = String(s.speculativeHits || 0) + ' / ' + String((s.sessionTurns || []).length);
+      $('kpiContext').textContent = String(s.speculativeHits || 0) + ' / ' + String(s.continuousSteps || 0) + ' nhịp';
 
       const list = $('turnList');
       const items = s.recentItems || [];
@@ -521,7 +521,7 @@
         return;
       }
       if (!navigator.mediaDevices?.getUserMedia) {
-        showNotice('Trình duyệt không hỗ trợ thu âm trực tiếp — hãy bấm phím F9 từ khay hệ thống.', true);
+        showNotice('Trình duyệt không hỗ trợ thu âm trực tiếp - hãy bấm phím F9 từ khay hệ thống.', true);
         return;
       }
       try {
