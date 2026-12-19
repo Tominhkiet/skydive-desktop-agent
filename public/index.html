@@ -165,7 +165,7 @@
     }
     .kpis {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
       gap: 10px;
       margin-bottom: 14px;
     }
@@ -222,7 +222,7 @@
     <header>
       <div class="brand">
         <h1>Skydive Desktop Agent <small style="font-weight:500;color:var(--muted)">v__SKYDIVE_VERSION__</small></h1>
-        <p>Quay màn hình 4 FPS trên RAM + Nghe giọng nói thời gian thực (VAD) + Thao tác trực tiếp trên Windows</p>
+        <p>UIA Set-of-Mark [#ID] + Multi-Monitor Focus Crop + Chuỗi 6 bước tự chờ tải trang + STT gối đầu 2 pha &amp; Stream thực thi sớm</p>
       </div>
       <span id="providerBadge" class="badge">ĐANG KẾT NỐI...</span>
     </header>
@@ -328,8 +328,12 @@
             <strong id="kpiAudio">0.0s</strong>
           </div>
           <div class="kpi">
-            <span>Lượt nhớ ngữ cảnh</span>
-            <strong id="kpiContext">0</strong>
+            <span>Fast-Path / Stream sớm</span>
+            <strong id="kpiFast">0 / 0</strong>
+          </div>
+          <div class="kpi">
+            <span>STT gối đầu / Ngữ cảnh</span>
+            <strong id="kpiContext">0 / 0</strong>
           </div>
         </div>
 
@@ -414,7 +418,8 @@
       const s = st.stats || {};
       $('kpiCount').textContent = String(s.totalCount || 0);
       $('kpiAudio').textContent = (s.totalAudioSec || 0) + 's';
-      $('kpiContext').textContent = String((s.sessionTurns || []).length);
+      $('kpiFast').textContent = String(s.fastPathHits || 0) + ' / ' + String(s.earlyStreamActions || 0);
+      $('kpiContext').textContent = String(s.speculativeHits || 0) + ' / ' + String((s.sessionTurns || []).length);
 
       const list = $('turnList');
       const items = s.recentItems || [];
@@ -498,9 +503,10 @@
       if (!goal) return;
       $('runQuickGoalBtn').disabled = true;
       try {
-        const plan = await apiPost('/api/voice/agent-step', { goal, step: 1, maxSteps: 3, frames: [] });
-        const actDesc = (plan.actions || []).map(a => a.kind + '(' + (a.arg || (a.x + ',' + a.y)) + ')').join(', ') || 'không thao tác chuột/phím';
-        showNotice('Kế hoạch trả về (' + plan.durationMs + 'ms): ' + plan.reply + ' | Actions: [' + actDesc + ']');
+        const plan = await apiPost('/api/voice/agent-step', { goal, step: 1, maxSteps: 6, frames: [] });
+        const actDesc = (plan.actions || []).map(a => a.kind + '(' + (a.kind === 'click_id' ? ('#' + a.num) : (a.arg || (a.x + ',' + a.y))) + ')').join(', ') || 'không thao tác chuột/phím';
+        const sgDesc = (plan.subgoals || []).length ? (' | Subgoals: ' + plan.subgoals.map(g => (g.done ? '[OK] ' : '[..] ') + g.title).join(' -> ')) : '';
+        showNotice('Kế hoạch trả về (' + plan.durationMs + 'ms): ' + plan.reply + ' | Actions: [' + actDesc + ']' + sgDesc);
         $('quickTextGoal').value = '';
       } catch (err) {
         showNotice(err.message, true);

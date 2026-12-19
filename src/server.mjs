@@ -39,13 +39,27 @@ loadDotEnv(join(ROOT_DIR, '.env'));
 
 const PORT = Math.max(1024, Math.min(65535, Number.parseInt(process.env.PORT || '17890', 10) || 17890));
 const HOST = process.env.HOST || '127.0.0.1';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const INSTANCE_ID = randomBytes(8).toString('hex');
 const CONTROL_TOKEN = randomBytes(24).toString('base64url');
 
 const VALID_PROVIDERS = new Set(['auto', 'openai-api', 'codex-cli']);
 const VALID_HOTKEYS = new Set(['F9', 'Ctrl+Shift+Space', 'Alt+Q', 'Alt+Backquote']);
 const VALID_MODES = new Set(['agent', 'paste', 'ask']);
+const VALID_ACTION_KINDS = new Set([
+  'click',
+  'click_id',
+  'right_click',
+  'double_click',
+  'move',
+  'drag',
+  'scroll',
+  'type',
+  'type_enter',
+  'key',
+  'open',
+  'wait',
+]);
 
 const DEFAULT_SETTINGS = {
   provider: VALID_PROVIDERS.has(process.env.SKYDIVE_PROVIDER) ? process.env.SKYDIVE_PROVIDER : 'auto',
@@ -139,6 +153,9 @@ function maskApiKey(k) {
 const runtimeStats = {
   totalCount: 0,
   totalAudioSec: 0,
+  speculativeHits: 0,
+  fastPathHits: 0,
+  earlyStreamActions: 0,
   lastItem: null,
   recentItems: [],
   sessionTurns: [],
@@ -155,6 +172,16 @@ function buildStatusPayload() {
     version: APP_VERSION,
     instance: INSTANCE_ID,
     port: PORT,
+    capabilities: {
+      dynamicWindowStt: true,
+      uiaSetOfMark: true,
+      multiMonitorFocusCrop: true,
+      adaptiveScreenSettle: true,
+      postActionVerification: true,
+      speculativeEarlyStt: true,
+      expandedFastRouter: true,
+      streamingFirstAction: true,
+    },
     provider: {
       configured: prov.configuredProvider,
       resolved: prov.resolvedProvider,
@@ -175,6 +202,9 @@ function buildStatusPayload() {
     stats: {
       totalCount: runtimeStats.totalCount,
       totalAudioSec: runtimeStats.totalAudioSec,
+      speculativeHits: runtimeStats.speculativeHits,
+      fastPathHits: runtimeStats.fastPathHits,
+      earlyStreamActions: runtimeStats.earlyStreamActions,
       lastItem: runtimeStats.lastItem,
       recentItems: runtimeStats.recentItems,
       sessionTurns: runtimeStats.sessionTurns,
@@ -225,7 +255,33 @@ async function readBodyBuffer(req, maxBytes = 25 * 1024 * 1024) {
 }
 
 const STT_VI_PROMPT =
-  'Ra lệnh điều khiển máy tính Windows bằng tiếng Việt: mở Gmail, mở YouTube, Facebook, Zalo, Messenger, Discord, GitHub, ChatGPT, Google, Chrome, Edge, VS Code, Notepad, Terminal, File Explorer, bấm vào, cuộn xuống, cuộn lên, đóng tab, tìm kiếm, cho tao, giúp tao.';
+  'Ra lệnh điều khiển máy tính Windows bằng tiếng Việt: mở Gmail, mở YouTube, Facebook, Zalo, Messenger, Discord, GitHub, ChatGPT, Google, Shopee, TikTok, Chrome, Edge, VS Code, Notepad, Terminal, Task Manager, File Explorer, bấm vào, cuộn xuống, cuộn lên, đóng tab, mở tab mới, tìm kiếm, soạn thư, phát bài đầu tiên, cho tao, giúp tao.';
+
+export function decodeWindowContextHeader(req) {
+  const b64 = String(req.headers['x-window-context-b64'] || '').trim();
+  if (!b64 || b64.length > 2400) return '';
+  try {
+    const decoded = Buffer.from(b64, 'base64').toString('utf8');
+    return decoded
+      .replace(/[\u0000-\u001F\u007F]+/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+      .slice(0, 420);
+  } catch {
+    return '';
+  }
+}
+
+export function buildDynamicSttPrompt(lang = 'vi', windowContext = '') {
+  const isVi = String(lang || 'vi').toLowerCase().startsWith('vi');
+  const base = isVi
+    ? STT_VI_PROMPT
+    : 'Voice commands controlling a Windows desktop PC: open browser tabs, click UI buttons, search YouTube, Gmail, GitHub, VS Code, scroll, switch tabs.';
+  if (!windowContext) return base;
+  return isVi
+    ? `${base} Các cửa sổ và tiêu đề đang hiển thị trên màn hình: ${windowContext}.`
+    : `${base} Active windows and tabs currently on screen: ${windowContext}.`;
+}
 
 export function normalizeTranscriptText(rawText, lang = 'vi') {
   let text = String(rawText || '').trim();
@@ -233,6 +289,7 @@ export function normalizeTranscriptText(rawText, lang = 'vi') {
   const lower = text.toLowerCase();
   if (
     lower.includes('ra lệnh điều khiển máy tính windows bằng tiếng việt') ||
+    lower.includes('các cửa sổ và tiêu đề đang hiển thị trên màn hình') ||
     /^(?:hãy\s+subscribe|đăng\s+ký\s+kênh|cảm\s+ơn\s+các\s+bạn\s+đã\s+(?:xem|theo\s+dõi)|hẹn\s+gặp\s+lại\s+các\s+bạn|ghiền\s+mì\s+gõ|subtitles\s+by|amara\.org)/iu.test(text)
   ) {
     return '';
@@ -245,6 +302,8 @@ export function normalizeTranscriptText(rawText, lang = 'vi') {
       .replace(/(?:^|\s)(mở|vào|lên|vô|bật)\s+(?:cửa\s+mấy|cờ\s*mêu|gờ\s*mêu|gi\s*mêu|gờ\s*mail|gi\s*mail|g[\s\-]+mail|game\s+(?:cho\s+)?taylor|game\s+mail|mail)(?=\s|$|[\.,!\?])/giu, ' $1 Gmail')
       .replace(/(?:^|\s)(mở|vào|lên|vô|bật)\s+(?:du\s*túp|diu\s*túp|iu\s*túp|y\s*túp|dư\s*túp)(?=\s|$|[\.,!\?])/giu, ' $1 YouTube')
       .replace(/(?:^|\s)(mở|vào|lên|vô|bật)\s+(?:phây\s*búc|fây\s*búc|phây\s*bút)(?=\s|$|[\.,!\?])/giu, ' $1 Facebook')
+      .replace(/(?:^|\s)(mở|vào|lên|vô|bật)\s+(?:gít\s*hấp|gít\s*húp|git\s*hấp)(?=\s|$|[\.,!\?])/giu, ' $1 GitHub')
+      .replace(/(?:^|\s)(mở|vào|lên|vô|bật)\s+(?:sốp\s*pi|shóp\s*pi|xốp\s*pi)(?=\s|$|[\.,!\?])/giu, ' $1 Shopee')
       .replace(/\b(?:theo\s+bao|cháu\s+tao)\s+(nha|nhé|đi)\b/giu, 'cho tao $1')
       .replace(/\s{2,}/g, ' ')
       .trim();
@@ -254,13 +313,13 @@ export function normalizeTranscriptText(rawText, lang = 'vi') {
 
 const CODEX_CHATGPT_ORIGIN = (process.env.SKYDIVE_CODEX_ORIGIN || 'https://chatgpt.com').replace(/\/+$/, '');
 
-async function transcribeAudioBuffer(rawBuf, blobType, fileExt) {
+async function transcribeAudioBuffer(rawBuf, blobType, fileExt, windowContext = '') {
   const prov = resolveActiveProvider();
   if (!prov.ready) {
     throw new Error('Chưa cấu hình API Key hoặc đăng nhập `codex login`. Hãy mở Control Panel (:17890) để cấu hình.');
   }
   const lang = settings.sttLanguage || 'vi';
-  const promptHint = lang.startsWith('vi') ? STT_VI_PROMPT : '';
+  const promptHint = buildDynamicSttPrompt(lang, windowContext);
 
   if (prov.resolvedProvider === 'openai-api') {
     const base = settings.openaiBaseUrl.replace(/\/+$/, '');
@@ -295,7 +354,6 @@ async function transcribeAudioBuffer(rawBuf, blobType, fileExt) {
     throw new Error(lastErr || 'Lỗi gọi /audio/transcriptions');
   }
 
-  // codex-cli OAuth provider
   const fd = new FormData();
   fd.append('file', new Blob([rawBuf], { type: blobType }), `voice.${fileExt}`);
   if (lang) fd.append('language', lang);
@@ -307,7 +365,7 @@ async function transcribeAudioBuffer(rawBuf, blobType, fileExt) {
       Authorization: `Bearer ${prov.cliAuth.accessToken}`,
       'Accept-Language': lang.startsWith('vi') ? 'vi-VN,vi;q=0.95,en-US;q=0.6' : 'en-US,en;q=0.9',
       Originator: 'Codex Desktop',
-      'User-Agent': 'skydive-desktop-agent/1.0.0',
+      'User-Agent': `skydive-desktop-agent/${APP_VERSION}`,
       ...(prov.cliAuth.accountId ? { 'ChatGPT-Account-Id': prov.cliAuth.accountId } : {}),
     },
     body: fd,
@@ -321,13 +379,12 @@ async function transcribeAudioBuffer(rawBuf, blobType, fileExt) {
   return normalizeTranscriptText(j.text, lang);
 }
 
+// Actions-first JSON Schema so streaming SSE yields executable actions[0] 300-500ms before reply finishes generating!
 const AGENT_PLAN_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['reply', 'done', 'actions'],
+  required: ['actions', 'done', 'subgoals', 'reply'],
   properties: {
-    reply: { type: 'string' },
-    done: { type: 'boolean' },
     actions: {
       type: 'array',
       items: {
@@ -337,7 +394,20 @@ const AGENT_PLAN_SCHEMA = {
         properties: {
           kind: {
             type: 'string',
-            enum: ['click', 'right_click', 'double_click', 'move', 'drag', 'scroll', 'type', 'type_enter', 'key', 'open', 'wait'],
+            enum: [
+              'click',
+              'click_id',
+              'right_click',
+              'double_click',
+              'move',
+              'drag',
+              'scroll',
+              'type',
+              'type_enter',
+              'key',
+              'open',
+              'wait',
+            ],
           },
           x: { type: 'number' },
           y: { type: 'number' },
@@ -348,25 +418,125 @@ const AGENT_PLAN_SCHEMA = {
         },
       },
     },
+    done: { type: 'boolean' },
+    subgoals: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['title', 'done'],
+        properties: {
+          title: { type: 'string' },
+          done: { type: 'boolean' },
+        },
+      },
+    },
+    reply: { type: 'string' },
   },
 };
 
 const AGENT_SYSTEM_PROMPT =
-  'Bạn là Skydive Desktop Computer-Use Agent thời gian thực trên Windows. Nhìn khung hình màn hình trực tiếp và thao tác chính xác theo giọng nói của người dùng.\n' +
-  '- Trả về DUY NHẤT một JSON object hợp lệ theo cấu trúc: {"reply": string, "done": boolean, "actions": [{"kind": string, "x": number, "y": number, "toX": number, "toY": number, "arg": string, "num": number}]}.\n' +
-  '- Tọa độ chuẩn hóa: x từ 0 (trái) đến 1000 (phải), y từ 0 (trên) đến 1000 (dưới).\n' +
+  'Bạn là Skydive Desktop Computer-Use Agent thời gian thực trên Windows. Nhìn khung hình màn hình trực tiếp (kèm nhãn số Set-of-Mark [#ID] từ Win32 UIAutomation và ảnh phóng đại Focus Crop) để thao tác chính xác theo giọng nói của người dùng.\n' +
+  '- BẮT BUỘC trả về DUY NHẤT một JSON object hợp lệ với ĐÚNG thứ tự trường `actions` ĐẦU TIÊN để hệ thống thực thi tức thì trên luồng stream:\n' +
+  '  {"actions": [{"kind": string, "x": number, "y": number, "toX": number, "toY": number, "arg": string, "num": number}], "done": boolean, "subgoals": [{"title": string, "done": boolean}], "reply": string}.\n' +
+  '- Tọa độ chuẩn hóa: x từ 0 (trái) đến 1000 (phải), y từ 0 (trên) đến 1000 (dưới) trên màn hình đang chụp.\n' +
+  '- ƯU TIÊN SỐ 1 — SET-OF-MARK UI AUTOMATION ([#ID]):\n' +
+  '  + Khi phần tử cần bấm hoặc nhập chữ có mặt trong "Danh sách phần tử UIAutomation [#ID]", LUÔN ƯU TIÊN dùng `click_id` với `num = ID` (hoặc `type` / `type_enter` với `num = ID` của ô nhập) để bấm trúng 100% tâm pixel thật thay vì đoán tọa độ x, y.\n' +
+  '  + Chỉ dùng `click(x, y)` khi mục tiêu nằm trên vùng canvas/web chưa có nhãn `#ID` phù hợp.\n' +
   '- Ý nghĩa các action (trường không dùng điền mặc định x=0, y=0, toX=0, toY=0, arg="", num=0):\n' +
-  '  + open: mở thẳng URL hoặc ứng dụng trong arg (ví dụ "https://www.youtube.com/", "https://mail.google.com/", "notepad.exe"). Khi dùng open để mở web/app, BẮT BUỘC đặt done=true ngay ở Bước 1 (KHÔNG thêm wait và KHÔNG đặt done=false trừ khi người dùng yêu cầu rõ bước thao tác thứ hai bên trong trang đó).\n' +
-  '  + click / right_click / double_click / move: dùng x, y.\n' +
-  '  + drag: kéo từ x, y tới toX, toY.\n' +
-  '  + scroll: đặt x, y tại vùng cuộn, num âm (như -5) để cuộn xuống dưới, num dương (như 5) để cuộn lên trên.\n' +
-  '  + type / type_enter: dán chuỗi Unicode trong arg (type_enter tự nhấn Enter ngay sau khi nhập).\n' +
-  '  + key: nhấn tổ hợp phím trong arg (ví dụ "ctrl+l", "ctrl+t", "ctrl+w", "enter", "esc", "space").\n' +
-  '  + wait: chờ num mili-giây.\n' +
-  '- QUY TẮC NGỮ CẢNH & CHỐNG LẶP VÒNG:\n' +
-  '  + Luôn đọc phần "Ngữ cảnh các câu hội thoại gần nhất trong phiên" để hiểu mạch nói chuyện liên tiếp ("nó", "mở chưa?", "mở lại đi", "cái đầu tiên").\n' +
-  '  + TUYỆT ĐỐI KHÔNG bấm "win+tab", "ctrl+alt+tab", "alt+tab" hay click dò bừa vào ứng dụng không liên quan.\n' +
-  '  + Nếu chỉ là câu hỏi/trò chuyện hoặc nhìn màn hình kiểm tra, trả actions=[] và done=true, trả lời ngắn gọn, không dùng biểu tượng cảm xúc trong reply.';
+  '  + click_id: bấm chuột trái chính xác vào tâm phần tử UIAutomation có mã `num` (ví dụ num=3 cho [#3]).\n' +
+  '  + click / right_click / double_click / move: dùng tọa độ x, y (hoặc điền thêm num=ID nếu muốn nhắm thẳng vào [#ID]).\n' +
+  '  + type / type_enter: dán chuỗi Unicode trong `arg` (type_enter tự nhấn Enter sau khi dán; nếu điền `num=ID` của ô Edit thì hệ thống tự click focus ô [#ID] trước khi dán).\n' +
+  '  + drag: kéo chuột từ (x, y) tới (toX, toY).\n' +
+  '  + scroll: đặt x, y tại vùng cuộn, num âm (như -6) để cuộn xuống dưới, num dương (như 6) để cuộn lên trên.\n' +
+  '  + key: nhấn tổ hợp phím trong arg (ví dụ "ctrl+l", "ctrl+t", "ctrl+w", "enter", "esc", "space", "volume_up").\n' +
+  '  + open: mở thẳng URL hoặc ứng dụng trong arg (ví dụ "https://www.youtube.com/", "https://mail.google.com/", "notepad.exe"). Nếu người dùng CHỈ yêu cầu mở trang/app đơn thuần, đặt `done=true` ngay; nếu người dùng yêu cầu chuỗi nhiều bước ("Mở X rồi làm Y"), đặt `done=false` và liệt kê rõ các bước trong `subgoals` để Bước 2 tiếp tục sau khi màn hình tự động chờ tải xong.\n' +
+  '  + wait: chờ thêm num mili-giây.\n' +
+  '- QUY TẮC MULTI-STEP, TỰ SỬA SAI & CHỐNG LẶP VÒNG:\n' +
+  '  + Đọc kỹ phản hồi kiểm chứng sau thao tác trong Lịch sử (ví dụ `diff=0` hoặc `chưa focus ô nhập`) để đổi sang `#ID` / tọa độ đúng ở bước kế, KHÔNG lặp lại y hệt tọa độ vừa trượt.\n' +
+  '  + Đọc phần "Ngữ cảnh các câu hội thoại gần nhất trong phiên" để hiểu đại từ liên tiếp ("nó", "mở chưa?", "bài đầu tiên", "đóng nó đi").\n' +
+  '  + TUYỆT ĐỐI KHÔNG bấm "win+tab" hay "ctrl+alt+tab" trừ khi người dùng yêu cầu mở Task View.\n' +
+  '  + Không dùng biểu tượng cảm xúc trong `reply`.';
+
+export function extractCompletedActionsFromPartialJson(partialText) {
+  if (typeof partialText !== 'string' || partialText.length < 12) return [];
+  const keyMatch = /"actions"\s*:\s*\[/.exec(partialText);
+  if (!keyMatch) return [];
+  let i = keyMatch.index + keyMatch[0].length;
+  const len = partialText.length;
+  const out = [];
+
+  while (i < len) {
+    while (i < len && (partialText[i] === ' ' || partialText[i] === '\t' || partialText[i] === '\r' || partialText[i] === '\n' || partialText[i] === ',')) {
+      i++;
+    }
+    if (i >= len || partialText[i] === ']') break;
+    if (partialText[i] !== '{') break;
+
+    const objStart = i;
+    let depth = 0;
+    let inStr = false;
+    let escaped = false;
+    let objEnd = -1;
+
+    for (let j = objStart; j < len; j++) {
+      const ch = partialText[j];
+      if (inStr) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inStr = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          objEnd = j + 1;
+          break;
+        }
+      }
+    }
+
+    if (objEnd < 0) break;
+    try {
+      const parsedAct = JSON.parse(partialText.slice(objStart, objEnd));
+      if (parsedAct && typeof parsedAct === 'object') out.push(parsedAct);
+    } catch {
+      break;
+    }
+    i = objEnd;
+  }
+  return out;
+}
+
+async function consumeSseLines(bodyStream, onDataPayload) {
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  for await (const chunk of bodyStream) {
+    buffer += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+    let nlIdx;
+    while ((nlIdx = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, nlIdx).trim();
+      buffer = buffer.slice(nlIdx + 1);
+      if (!line.startsWith('data:')) continue;
+      const d = line.slice(5).trim();
+      if (!d || d === '[DONE]') continue;
+      onDataPayload(d);
+    }
+  }
+  const rem = buffer.trim();
+  if (rem.startsWith('data:')) {
+    const d = rem.slice(5).trim();
+    if (d && d !== '[DONE]') onDataPayload(d);
+  }
+}
 
 async function runTextAsk(questionText) {
   const prov = resolveActiveProvider();
@@ -398,7 +568,6 @@ async function runTextAsk(questionText) {
     return String(j?.choices?.[0]?.message?.content || '').trim() || null;
   }
 
-  // codex-cli OAuth standard streaming responses call
   const resp = await fetch(`${CODEX_CHATGPT_ORIGIN}/backend-api/codex/responses`, {
     method: 'POST',
     headers: {
@@ -406,7 +575,7 @@ async function runTextAsk(questionText) {
       Accept: 'text/event-stream',
       Authorization: `Bearer ${prov.cliAuth.accessToken}`,
       Originator: 'Codex Desktop',
-      'User-Agent': 'skydive-desktop-agent/1.0.0',
+      'User-Agent': `skydive-desktop-agent/${APP_VERSION}`,
       ...(prov.cliAuth.accountId ? { 'ChatGPT-Account-Id': prov.cliAuth.accountId } : {}),
     },
     body: JSON.stringify({
@@ -418,28 +587,23 @@ async function runTextAsk(questionText) {
     }),
     signal: AbortSignal.timeout(45_000),
   });
-  const sseRaw = await resp.text();
-  if (resp.status !== 200) throw new Error(`Codex CLI HTTP ${resp.status}: ${sseRaw.slice(0, 200)}`);
-  return extractTextFromSse(sseRaw);
-}
-
-function extractTextFromSse(sseRaw) {
+  if (resp.status !== 200) {
+    const errRaw = await resp.text();
+    throw new Error(`Codex CLI HTTP ${resp.status}: ${errRaw.slice(0, 200)}`);
+  }
   let acc = '';
   let doneText = null;
-  for (const line of String(sseRaw || '').split(/\r?\n/)) {
-    if (!line.startsWith('data:')) continue;
-    const d = line.slice(5).trim();
-    if (!d || d === '[DONE]') continue;
+  await consumeSseLines(resp.body, d => {
     try {
       const ev = JSON.parse(d);
       if (ev?.type === 'response.output_text.delta' && typeof ev.delta === 'string') acc += ev.delta;
       else if (ev?.type === 'response.output_text.done' && typeof ev.text === 'string') doneText = ev.text;
     } catch {}
-  }
+  });
   return String(doneText ?? acc).trim();
 }
 
-async function callVisionPlanner(frames, userPromptText) {
+async function callVisionPlannerStream({ frames, focusCrop, focusCropLabel, userPromptText, onPartialText }) {
   const prov = resolveActiveProvider();
   if (!prov.ready) {
     throw new Error('Chưa cấu hình API Key hoặc đăng nhập `codex login`. Hãy mở http://127.0.0.1:' + PORT + '/ để cài đặt.');
@@ -451,11 +615,15 @@ async function callVisionPlanner(frames, userPromptText) {
     if (frames.length === 2) {
       content.push({ type: 'text', text: '[Khung hình màn hình trước đó để nhận diện chuyển động]:' });
       content.push({ type: 'image_url', image_url: { url: frames[0], detail: 'low' } });
-      content.push({ type: 'text', text: '[Khung hình trực tiếp hiện tại (vòng tròn tâm đỏ là vị trí trỏ chuột)]:' });
+      content.push({ type: 'text', text: '[Khung hình trực tiếp hiện tại (có gắn nhãn vàng [#ID] UIAutomation và tâm đỏ vị trí chuột)]:' });
       content.push({ type: 'image_url', image_url: { url: frames[1], detail: 'high' } });
     } else if (frames.length === 1) {
-      content.push({ type: 'text', text: '[Khung hình trực tiếp hiện tại (vòng tròn tâm đỏ là vị trí trỏ chuột)]:' });
+      content.push({ type: 'text', text: '[Khung hình trực tiếp hiện tại (có gắn nhãn vàng [#ID] UIAutomation và tâm đỏ vị trí chuột)]:' });
       content.push({ type: 'image_url', image_url: { url: frames[0], detail: 'high' } });
+    }
+    if (focusCrop) {
+      content.push({ type: 'text', text: `[Ảnh phóng đại sắc nét 1:1 vùng trọng tâm (${focusCropLabel || 'Cửa sổ đang active'})]:` });
+      content.push({ type: 'image_url', image_url: { url: focusCrop, detail: 'high' } });
     }
     content.push({ type: 'text', text: userPromptText });
 
@@ -463,11 +631,13 @@ async function callVisionPlanner(frames, userPromptText) {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        Accept: 'text/event-stream, application/json',
         Authorization: `Bearer ${settings.openaiApiKey}`,
       },
       body: JSON.stringify({
         model: settings.openaiVisionModel || 'gpt-4.1-mini',
         temperature: 0.1,
+        stream: true,
         response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: AGENT_SYSTEM_PROMPT },
@@ -476,24 +646,48 @@ async function callVisionPlanner(frames, userPromptText) {
       }),
       signal: AbortSignal.timeout(45_000),
     });
-    const raw = await resp.text();
+
     if (resp.status !== 200) {
-      throw new Error(`Vision API HTTP ${resp.status}: ${raw.slice(0, 220)}`);
+      const errRaw = await resp.text();
+      throw new Error(`Vision API HTTP ${resp.status}: ${errRaw.slice(0, 220)}`);
     }
-    const parsed = JSON.parse(raw);
-    return String(parsed?.choices?.[0]?.message?.content || '').trim();
+
+    const ct = String(resp.headers.get('content-type') || '').toLowerCase();
+    if (!ct.includes('event-stream')) {
+      const rawJson = await resp.text();
+      const parsed = JSON.parse(rawJson);
+      const full = String(parsed?.choices?.[0]?.message?.content || '').trim();
+      if (full && onPartialText) onPartialText(full);
+      return full;
+    }
+
+    let acc = '';
+    await consumeSseLines(resp.body, d => {
+      try {
+        const chunk = JSON.parse(d);
+        const delta = chunk?.choices?.[0]?.delta?.content;
+        if (typeof delta === 'string' && delta.length > 0) {
+          acc += delta;
+          if (onPartialText) onPartialText(acc);
+        }
+      } catch {}
+    });
+    return acc.trim();
   }
 
-  // codex-cli OAuth provider
   const userContent = [];
   if (frames.length === 2) {
     userContent.push({ type: 'input_text', text: '[Khung hình màn hình trước đó để nhận diện chuyển động]:' });
     userContent.push({ type: 'input_image', image_url: frames[0], detail: 'low' });
-    userContent.push({ type: 'input_text', text: '[Khung hình trực tiếp hiện tại (vòng tròn tâm đỏ là vị trí trỏ chuột)]:' });
+    userContent.push({ type: 'input_text', text: '[Khung hình trực tiếp hiện tại (có gắn nhãn vàng [#ID] UIAutomation và tâm đỏ vị trí chuột)]:' });
     userContent.push({ type: 'input_image', image_url: frames[1], detail: 'high' });
   } else if (frames.length === 1) {
-    userContent.push({ type: 'input_text', text: '[Khung hình trực tiếp hiện tại (vòng tròn tâm đỏ là vị trí trỏ chuột)]:' });
+    userContent.push({ type: 'input_text', text: '[Khung hình trực tiếp hiện tại (có gắn nhãn vàng [#ID] UIAutomation và tâm đỏ vị trí chuột)]:' });
     userContent.push({ type: 'input_image', image_url: frames[0], detail: 'high' });
+  }
+  if (focusCrop) {
+    userContent.push({ type: 'input_text', text: `[Ảnh phóng đại sắc nét 1:1 vùng trọng tâm (${focusCropLabel || 'Cửa sổ đang active'})]:` });
+    userContent.push({ type: 'input_image', image_url: focusCrop, detail: 'high' });
   }
   userContent.push({ type: 'input_text', text: userPromptText });
 
@@ -504,7 +698,7 @@ async function callVisionPlanner(frames, userPromptText) {
       Accept: 'text/event-stream',
       Authorization: `Bearer ${prov.cliAuth.accessToken}`,
       Originator: 'Codex Desktop',
-      'User-Agent': 'skydive-desktop-agent/1.0.0',
+      'User-Agent': `skydive-desktop-agent/${APP_VERSION}`,
       ...(prov.cliAuth.accountId ? { 'ChatGPT-Account-Id': prov.cliAuth.accountId } : {}),
     },
     body: JSON.stringify({
@@ -524,23 +718,43 @@ async function callVisionPlanner(frames, userPromptText) {
     }),
     signal: AbortSignal.timeout(45_000),
   });
-  const sseRaw = await resp.text();
+
   if (resp.status !== 200) {
-    throw new Error(`Codex CLI Agent HTTP ${resp.status}: ${sseRaw.slice(0, 220)}`);
+    const errRaw = await resp.text();
+    throw new Error(`Codex CLI Agent HTTP ${resp.status}: ${errRaw.slice(0, 220)}`);
   }
-  return extractTextFromSse(sseRaw);
+
+  let acc = '';
+  let doneText = null;
+  await consumeSseLines(resp.body, d => {
+    try {
+      const ev = JSON.parse(d);
+      if (ev?.type === 'response.output_text.delta' && typeof ev.delta === 'string') {
+        acc += ev.delta;
+        if (onPartialText) onPartialText(acc);
+      } else if (ev?.type === 'response.output_text.done' && typeof ev.text === 'string') {
+        doneText = ev.text;
+        if (onPartialText) onPartialText(doneText);
+      }
+    } catch {}
+  });
+  return String(doneText ?? acc).trim();
 }
 
 function recordSessionTurn(userText, replyStr, actList) {
   const nowMs = Date.now();
   runtimeStats.sessionTurns = runtimeStats.sessionTurns.filter(t => t && nowMs - (t.atMs || 0) <= 20 * 60_000).slice(-8);
   const actSum = Array.isArray(actList) && actList.length > 0
-    ? actList.map(a => `${a.kind}(${a.arg || `${a.x},${a.y}`})`).join(', ')
+    ? actList.map(a => `${a.kind}(${a.kind === 'click_id' ? `#${a.num}` : (a.arg || `${a.x},${a.y}`)})`).join(', ')
     : 'none';
   const prev = runtimeStats.sessionTurns.at(-1);
-  if (prev && prev.userText === userText && nowMs - prev.atMs < 8_000) {
+  if (prev && prev.userText === userText && nowMs - prev.atMs < 12_000) {
     prev.reply = replyStr || prev.reply;
-    if (actSum !== 'none') prev.actionsSummary = actSum;
+    if (actSum !== 'none') {
+      prev.actionsSummary = prev.actionsSummary && prev.actionsSummary !== 'none'
+        ? `${prev.actionsSummary} -> ${actSum}`
+        : actSum;
+    }
     prev.atMs = nowMs;
   } else {
     runtimeStats.sessionTurns.push({
@@ -554,66 +768,361 @@ function recordSessionTurn(userText, replyStr, actList) {
   }
 }
 
-function tryInstantFastPath(goal) {
+const DIRECT_TARGETS = {
+  youtube: ['https://www.youtube.com/', 'YouTube'],
+  gmail: ['https://mail.google.com/', 'Gmail'],
+  email: ['https://mail.google.com/', 'Gmail'],
+  mail: ['https://mail.google.com/', 'Gmail'],
+  google: ['https://www.google.com/', 'Google'],
+  facebook: ['https://www.facebook.com/', 'Facebook'],
+  zalo: ['https://chat.zalo.me/', 'Zalo'],
+  messenger: ['https://www.messenger.com/', 'Messenger'],
+  github: ['https://github.com/', 'GitHub'],
+  chatgpt: ['https://chatgpt.com/', 'ChatGPT'],
+  tiktok: ['https://www.tiktok.com/', 'TikTok'],
+  discord: ['https://discord.com/app', 'Discord'],
+  netflix: ['https://www.netflix.com/', 'Netflix'],
+  spotify: ['https://open.spotify.com/', 'Spotify'],
+  shopee: ['https://shopee.vn/', 'Shopee'],
+  drive: ['https://drive.google.com/', 'Google Drive'],
+  'google drive': ['https://drive.google.com/', 'Google Drive'],
+  maps: ['https://www.google.com/maps', 'Google Maps'],
+  'google maps': ['https://www.google.com/maps', 'Google Maps'],
+  'bản đồ': ['https://www.google.com/maps', 'Google Maps'],
+  translate: ['https://translate.google.com/', 'Google Dịch'],
+  'google dịch': ['https://translate.google.com/', 'Google Dịch'],
+  notepad: ['notepad.exe', 'Notepad'],
+  calculator: ['calc.exe', 'Calculator'],
+  'máy tính': ['calc.exe', 'Calculator'],
+  explorer: ['explorer.exe', 'File Explorer'],
+  'file explorer': ['explorer.exe', 'File Explorer'],
+  'this pc': ['explorer.exe', 'File Explorer'],
+  vscode: ['code', 'VS Code'],
+  'vs code': ['code', 'VS Code'],
+  'visual studio code': ['code', 'VS Code'],
+  cmd: ['cmd.exe', 'Command Prompt'],
+  'command prompt': ['cmd.exe', 'Command Prompt'],
+  powershell: ['powershell.exe', 'PowerShell'],
+  terminal: ['wt.exe', 'Windows Terminal'],
+  'task manager': ['taskmgr.exe', 'Task Manager'],
+  'quản lý tác vụ': ['taskmgr.exe', 'Task Manager'],
+  settings: ['ms-settings:', 'Windows Settings'],
+  'cài đặt': ['ms-settings:', 'Windows Settings'],
+  paint: ['mspaint.exe', 'Paint'],
+};
+
+const SEARCH_URL_BUILDERS = {
+  youtube: [q => `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`, 'YouTube'],
+  google: [q => `https://www.google.com/search?q=${encodeURIComponent(q)}`, 'Google'],
+  github: [q => `https://github.com/search?q=${encodeURIComponent(q)}`, 'GitHub'],
+  facebook: [q => `https://www.facebook.com/search/top/?q=${encodeURIComponent(q)}`, 'Facebook'],
+  tiktok: [q => `https://www.tiktok.com/search?q=${encodeURIComponent(q)}`, 'TikTok'],
+  shopee: [q => `https://shopee.vn/search?keyword=${encodeURIComponent(q)}`, 'Shopee'],
+  maps: [q => `https://www.google.com/maps/search/${encodeURIComponent(q)}`, 'Google Maps'],
+  'google maps': [q => `https://www.google.com/maps/search/${encodeURIComponent(q)}`, 'Google Maps'],
+};
+
+function makeAction(kind, { x = 0, y = 0, toX = 0, toY = 0, arg = '', num = 0 } = {}) {
+  return { kind, x, y, toX, toY, arg, num };
+}
+
+export function tryInstantFastPath(goal) {
   const cleanGoal = String(goal || '')
     .replace(/^[\s,\.\!\?\-]+|[\s,\.\!\?\-]+$/g, '')
-    .replace(/^(?:alo|ê|ơi|này|ok|oke|rồi\s+ok|rồi\s+oke|rồi|hãy|làm\s+ơn|ý\s+là|mày(?:\s+ơi)?|please)\s*,?\s*/iu, '')
+    .replace(/^(?:alo|ê|ơi|này|ok|oke|rồi\s+ok|rồi\s+oke|rồi|hãy|làm\s+ơn|ý\s+là|mày(?:\s+ơi)?|giúp\s+tao|cho\s+tao|please)\s*,?\s*/iu, '')
     .replace(/\b(mở|lên|vào|vô|bật|open)\s*,\s*/giu, '$1 ')
+    .replace(/\s+(?:cho\s+tao|giúp\s+tao|giùm\s+tao|dùm\s+tao|cho\s+mình|nha|nhé|đi|với|coi|liền|ngay|now|please)$/iu, '')
     .trim();
 
   if (!cleanGoal) return null;
-  if (/(?:chưa|sao\s+không|đâu\s+rồi|nãy\s+giờ)\s*$/iu.test(cleanGoal)) return null;
-  if (/(?:^|\s)(?:sau\s+đó|xong\s+rồi|tiếp\s+theo|bấm|click|nhấn|đóng|tắt|cuộn|kéo|then)(?:\s|$)/iu.test(cleanGoal)) return null;
+  if (/(?:chưa|sao\s+không|đâu\s+rồi|nãy\s+giờ|là\s+gì|như\s+thế\s+nào)\s*$/iu.test(cleanGoal)) return null;
 
-  const directSiteMap = {
-    youtube: ['https://www.youtube.com/', 'YouTube'],
-    gmail: ['https://mail.google.com/', 'Gmail'],
-    email: ['https://mail.google.com/', 'Gmail'],
-    mail: ['https://mail.google.com/', 'Gmail'],
-    google: ['https://www.google.com/', 'Google'],
-    facebook: ['https://www.facebook.com/', 'Facebook'],
-    zalo: ['https://chat.zalo.me/', 'Zalo'],
-    messenger: ['https://www.messenger.com/', 'Messenger'],
-    github: ['https://github.com/', 'GitHub'],
-    chatgpt: ['https://chatgpt.com/', 'ChatGPT'],
-    tiktok: ['https://www.tiktok.com/', 'TikTok'],
-    discord: ['https://discord.com/app', 'Discord'],
-    notepad: ['notepad.exe', 'Notepad'],
-    calculator: ['calc.exe', 'Calculator'],
-    'máy tính': ['calc.exe', 'Calculator'],
-    explorer: ['explorer.exe', 'File Explorer'],
-    'file explorer': ['explorer.exe', 'File Explorer'],
-  };
-
-  const mDirect = cleanGoal.match(
-    /^(?:(?:ý\s+là\s+)?(?:mày\s+)?(?:mở|lên|vào|vô|bật|open)(?:\s+lại)?(?:\s+trang|\s+web|\s+ứng\s+dụng|\s+app)?\s+)?(youtube|gmail|email|mail|google|facebook|zalo|messenger|github|chatgpt|tiktok|discord|notepad|calculator|máy\s+tính|explorer|file\s+explorer)(?:\s+email)?(?:\s+(?:lên|ngay|liền|cho\s+tao|giúp\s+tao|giùm\s+tao|dùm\s+tao|cho\s+mình|nha|nhé|đi|với|coi|now|please))*$/iu
+  // 1. Multi-platform search (including compound Step-1 fast-path like "Mở YouTube tìm nhạc Lofi rồi bấm bài đầu tiên"!)
+  const mSearchFirst = cleanGoal.match(
+    /^(?:mày\s+)?(?:mở|lên|vào|vô|bật|open)\s+(youtube|google\s+maps|google|github|facebook|tiktok|shopee|maps)(?:\s+rồi|\s+xong)?\s+(?:tìm(?:\s+kiếm)?|search|kiếm|tra|nghe|xem|for)\s+(.+)$/iu
   );
+  const mSearchOn = !mSearchFirst && cleanGoal.match(
+    /^(?:tìm(?:\s+kiếm)?|search|kiếm|tra)\s+(.+?)\s+(?:trên|ở|trong|on|in)\s+(youtube|google\s+maps|google|github|facebook|tiktok|shopee|maps)$/iu
+  );
+
+  if (mSearchFirst || mSearchOn) {
+    const rawPlatform = (mSearchFirst ? mSearchFirst[1] : mSearchOn[2]).toLowerCase().replace(/\s+/g, ' ');
+    let rawQuery = (mSearchFirst ? mSearchFirst[2] : mSearchOn[1]).trim();
+    const builderEntry = SEARCH_URL_BUILDERS[rawPlatform];
+    if (builderEntry && rawQuery.length >= 1) {
+      let followUpTask = '';
+      const followMatch = rawQuery.match(/^(.+?)\s+(?:rồi|sau\s+đó|xong(?:\s+rồi)?|tiếp\s+theo|then)\s+((?:bấm|click|nhấn|chọn|mở|phát| bật|xem|đọc)\b.+)$/iu);
+      if (followMatch && followMatch[1].trim().length >= 1) {
+        rawQuery = followMatch[1].trim();
+        followUpTask = followMatch[2].trim();
+      }
+      rawQuery = rawQuery.replace(/\s+(?:cho\s+tao|giúp\s+tao|nha|nhé|đi)$/iu, '').trim();
+      if (rawQuery.length >= 1) {
+        const targetUrl = builderEntry[0](rawQuery);
+        const label = builderEntry[1];
+        if (followUpTask) {
+          return {
+            done: false,
+            reply: `Đang mở ${label} tìm "${rawQuery}", sau đó sẽ tiếp tục: ${followUpTask}.`,
+            subgoals: [
+              { title: `Mở ${label} tìm "${rawQuery}"`, done: true },
+              { title: followUpTask, done: false },
+            ],
+            actions: [makeAction('open', { arg: targetUrl })],
+          };
+        }
+        return {
+          done: true,
+          reply: `Đã mở ${label} tìm "${rawQuery}".`,
+          subgoals: [{ title: `Mở ${label} tìm "${rawQuery}"`, done: true }],
+          actions: [makeAction('open', { arg: targetUrl })],
+        };
+      }
+    }
+  }
+
+  // Do not hijack arbitrary compound sentences with other verbs for single-step commands below
+  if (/(?:^|\s)(?:sau\s+đó|xong\s+rồi|tiếp\s+theo|\brồi\b|then)(?:\s|$)/iu.test(cleanGoal)) {
+    // Allow "mở <site> rồi <followUp>" to execute Step 1 `open` instantly in 2ms and hand Step 2 to Vision!
+    const mCompoundOpen = cleanGoal.match(
+      /^(?:mở|lên|vào|vô|bật|open)\s+(youtube|gmail|email|mail|google\s+drive|google\s+maps|google\s+dịch|google|facebook|zalo|messenger|github|chatgpt|tiktok|discord|netflix|spotify|shopee|notepad|calculator|máy\s+tính|file\s+explorer|explorer|vs\s*code|vscode|terminal|task\s+manager|settings|cài\s+đặt)\s+(?:rồi|sau\s+đó|xong(?:\s+rồi)?|tiếp\s+theo|then)\s+(.+)$/iu
+    );
+    if (mCompoundOpen) {
+      const k = mCompoundOpen[1].toLowerCase().replace(/\s+/g, ' ');
+      const hit = DIRECT_TARGETS[k === 'vscode' ? 'vscode' : k];
+      const remTask = mCompoundOpen[2].trim();
+      if (hit && remTask.length >= 2) {
+        return {
+          done: false,
+          reply: `Đang mở ${hit[1]}, chờ giao diện tải xong sẽ thực hiện: ${remTask}.`,
+          subgoals: [
+            { title: `Mở ${hit[1]}`, done: true },
+            { title: remTask, done: false },
+          ],
+          actions: [makeAction('open', { arg: hit[0] })],
+        };
+      }
+    }
+    return null;
+  }
+
+  // 2. Direct single-step Web / Desktop App open
+  const targetKeysPattern = Object.keys(DIRECT_TARGETS)
+    .sort((a, b) => b.length - a.length)
+    .map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'))
+    .join('|');
+  const reDirect = new RegExp(
+    `^(?:(?:ý\\s+là\\s+)?(?:mày\\s+)?(?:mở|lên|vào|vô|bật|khởi\\s+động|chạy|open|launch)(?:\\s+lại)?(?:\\s+trang|\\s+web|\\s+ứng\\s+dụng|\\s+app|\\s+phần\\s+mềm)?\\s+)?(${targetKeysPattern})(?:\\s+lên)?$`,
+    'iu'
+  );
+  const mDirect = cleanGoal.match(reDirect);
   if (mDirect) {
     const key = mDirect[1].toLowerCase().replace(/\s+/g, ' ');
-    const hit = directSiteMap[key];
+    const hit = DIRECT_TARGETS[key];
     if (hit) {
       return {
+        done: true,
         reply: `Đã mở ${hit[1]} lên trước màn hình cho bạn.`,
-        actions: [{ kind: 'open', x: 0, y: 0, toX: 0, toY: 0, arg: hit[0], num: 0 }],
+        subgoals: [{ title: `Mở ${hit[1]}`, done: true }],
+        actions: [makeAction('open', { arg: hit[0] })],
       };
     }
   }
 
-  const mSearch = cleanGoal.match(
-    /^(?:mày\s+)?(?:mở|lên|vào|vô|open)\s+(youtube|google)\s+(?:tìm(?:\s+kiếm)?|search|kiếm|mở|nghe|xem|for)\s+(.+?)(?:\s+(?:cho\s+tao|giúp\s+tao|dùm\s+tao|nha|nhé|đi))?$/iu
-  );
-  if (mSearch && mSearch[2].trim().length >= 2) {
-    const eng = mSearch[1].toLowerCase();
-    const q = mSearch[2].trim();
-    const url = eng === 'youtube'
-      ? `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`
-      : `https://www.google.com/search?q=${encodeURIComponent(q)}`;
+  // 3. Browser Tabs, Navigation, Scroll, Window, Media/Audio & Clipboard Instant Commands (<2ms)
+  const lower = cleanGoal.toLowerCase();
+
+  if (/^(?:mở\s+tab\s+mới|tab\s+mới|new\s+tab)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã mở tab mới.', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+t' })] };
+  }
+  if (/^(?:đóng\s+tab(?:\s+này|\s+hiện\s+tại)?|tắt\s+tab(?:\s+này|\s+hiện\s+tại)?|close\s+tab)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã đóng tab hiện tại.', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+w' })] };
+  }
+  if (/^(?:mở\s+lại\s+tab(?:\s+vừa\s+đóng|\s+cũ)?|khôi\s+phục\s+tab|reopen\s+tab)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã khôi phục tab vừa đóng.', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+shift+t' })] };
+  }
+  if (/^(?:chuyển\s+(?:sang\s+)?tab\s+(?:tiếp(?:\s+theo)?|kế(?:\s+tiếp)?|sau)|tab\s+(?:tiếp(?:\s+theo)?|kế(?:\s+tiếp)?)|next\s+tab)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã chuyển sang tab kế tiếp.', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+tab' })] };
+  }
+  if (/^(?:chuyển\s+(?:về\s+|lại\s+)?tab\s+trước(?:\s+đó)?|tab\s+trước(?:\s+đó)?|previous\s+tab|prev\s+tab)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã quay về tab trước.', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+shift+tab' })] };
+  }
+  if (/^(?:tải\s+lại(?:\s+trang)?|làm\s+mới(?:\s+trang)?|refresh(?:\s+page)?|reload(?:\s+page)?|nhấn\s+f5|bấm\s+f5)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã tải lại trang.', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+r' })] };
+  }
+  if (/^(?:quay\s+lại\s+trang\s+trước|lùi\s+trang|go\s+back|navigate\s+back)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã quay lại trang trước.', subgoals: [], actions: [makeAction('key', { arg: 'alt+left' })] };
+  }
+  if (/^(?:tiến\s+tới\s+trang\s+sau|trang\s+tiếp|go\s+forward)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã tiến tới trang sau.', subgoals: [], actions: [makeAction('key', { arg: 'alt+right' })] };
+  }
+  if (/^(?:bật\s+toàn\s+màn\s+hình|toàn\s+màn\s+hình|thoát\s+toàn\s+màn\s+hình|fullscreen|full\s+screen)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã chuyển chế độ toàn màn hình.', subgoals: [], actions: [makeAction('key', { arg: 'f11' })] };
+  }
+
+  // Scrolling
+  if (/^(?:cuộn\s+xuống|kéo\s+xuống|lăn\s+xuống|scroll\s+down)(?:\s+(?:dưới|nữa|tiếp))?$/iu.test(lower)) {
+    return { done: true, reply: 'Đã cuộn xuống.', subgoals: [], actions: [makeAction('scroll', { x: 500, y: 500, num: -7 })] };
+  }
+  if (/^(?:cuộn\s+xuống\s+(?:nhiều|sâu|mạnh)|kéo\s+xuống\s+(?:nhiều|sâu|mạnh))$/iu.test(lower)) {
+    return { done: true, reply: 'Đã cuộn xuống sâu.', subgoals: [], actions: [makeAction('scroll', { x: 500, y: 500, num: -15 })] };
+  }
+  if (/^(?:cuộn\s+lên|kéo\s+lên|lăn\s+lên|scroll\s+up)(?:\s+(?:trên|nữa|tiếp))?$/iu.test(lower)) {
+    return { done: true, reply: 'Đã cuộn lên.', subgoals: [], actions: [makeAction('scroll', { x: 500, y: 500, num: 7 })] };
+  }
+  if (/^(?:cuộn\s+lên\s+(?:nhiều|mạnh)|kéo\s+lên\s+(?:nhiều|mạnh))$/iu.test(lower)) {
+    return { done: true, reply: 'Đã cuộn lên nhiều.', subgoals: [], actions: [makeAction('scroll', { x: 500, y: 500, num: 15 })] };
+  }
+  if (/^(?:lên\s+đầu\s+trang|cuộn\s+lên\s+đầu(?:\s+trang)?|về\s+đầu\s+trang|scroll\s+to\s+top)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã lên đầu trang.', subgoals: [], actions: [makeAction('key', { arg: 'home' })] };
+  }
+  if (/^(?:xuống\s+cuối\s+trang|cuộn\s+xuống\s+cuối(?:\s+trang)?|về\s+cuối\s+trang|scroll\s+to\s+bottom)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã xuống cuối trang.', subgoals: [], actions: [makeAction('key', { arg: 'end' })] };
+  }
+
+  // Window & Desktop management
+  if (/^(?:thu\s+nhỏ\s+cửa\s+sổ|ẩn\s+cửa\s+sổ\s+này|minimize(?:\s+window)?)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã thu nhỏ cửa sổ.', subgoals: [], actions: [makeAction('key', { arg: 'win+down' })] };
+  }
+  if (/^(?:phóng\s+to\s+cửa\s+sổ|cực\s+đại\s+cửa\s+sổ|maximize(?:\s+window)?)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã phóng to cửa sổ.', subgoals: [], actions: [makeAction('key', { arg: 'win+up' })] };
+  }
+  if (/^(?:ra\s+màn\s+hình\s+chính|về\s+màn\s+hình\s+chính|ẩn\s+hết\s+cửa\s+sổ|hiện\s+desktop|show\s+desktop)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã hiển thị màn hình Desktop.', subgoals: [], actions: [makeAction('key', { arg: 'win+d' })] };
+  }
+  if (/^(?:chuyển\s+cửa\s+sổ|đổi\s+cửa\s+sổ|switch\s+window)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã chuyển cửa sổ.', subgoals: [], actions: [makeAction('key', { arg: 'alt+tab' })] };
+  }
+  if (/^(?:chụp\s+màn\s+hình|chụp\s+ảnh\s+màn\s+hình|take\s+screenshot|screenshot)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã mở công cụ chụp màn hình Windows.', subgoals: [], actions: [makeAction('key', { arg: 'win+shift+s' })] };
+  }
+
+  // Media & Volume
+  if (/^(?:tăng\s+âm\s+lượng|to\s+tiếng\s+lên|tăng\s+tiếng|volume\s+up)$/iu.test(lower)) {
     return {
-      reply: `Đã mở ${eng === 'youtube' ? 'YouTube' : 'Google'} tìm "${q}".`,
-      actions: [{ kind: 'open', x: 0, y: 0, toX: 0, toY: 0, arg: url, num: 0 }],
+      done: true,
+      reply: 'Đã tăng âm lượng.',
+      subgoals: [],
+      actions: [makeAction('key', { arg: 'volume_up' }), makeAction('key', { arg: 'volume_up' }), makeAction('key', { arg: 'volume_up' })],
     };
   }
+  if (/^(?:giảm\s+âm\s+lượng|nhỏ\s+tiếng\s+xuống|giảm\s+tiếng|volume\s+down)$/iu.test(lower)) {
+    return {
+      done: true,
+      reply: 'Đã giảm âm lượng.',
+      subgoals: [],
+      actions: [makeAction('key', { arg: 'volume_down' }), makeAction('key', { arg: 'volume_down' }), makeAction('key', { arg: 'volume_down' })],
+    };
+  }
+  if (/^(?:tắt\s+tiếng|bật\s+tiếng|ắt\s+âm|mute|unmute)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã chuyển trạng thái tắt/bật tiếng.', subgoals: [], actions: [makeAction('key', { arg: 'volume_mute' })] };
+  }
+  if (/^(?:tạm\s+dừng\s+nhạc|tiếp\s+tục\s+phát(?:\s+nhạc)?|dừng\s+nhạc|phát\s+nhạc|play\s+pause)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã bấm Play/Pause đa phương tiện.', subgoals: [], actions: [makeAction('key', { arg: 'media_play_pause' })] };
+  }
+  if (/^(?:bài\s+tiếp\s+theo|qua\s+bài(?:\s+mới)?|next\s+track|next\s+song)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã chuyển sang bài tiếp theo.', subgoals: [], actions: [makeAction('key', { arg: 'media_next' })] };
+  }
+  if (/^(?:bài\s+trước(?:\s+đó)?|lùi\s+bài|previous\s+track|previous\s+song)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã quay lại bài trước.', subgoals: [], actions: [makeAction('key', { arg: 'media_prev' })] };
+  }
+
+  // Clipboard & Quick Keys
+  if (/^(?:sao\s+chép|copy(?:\s+nó)?)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã sao chép (Ctrl+C).', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+c' })] };
+  }
+  if (/^(?:dán(?:\s+ra|\s+vào)?|paste)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã dán (Ctrl+V).', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+v' })] };
+  }
+  if (/^(?:hoàn\s+tác|quay\s+lại\s+bước\s+trước|undo)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã hoàn tác (Ctrl+Z).', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+z' })] };
+  }
+  if (/^(?:chọn\s+tất\s+cả|bôi\s+đen\s+tất\s+cả|select\s+all)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã chọn tất cả (Ctrl+A).', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+a' })] };
+  }
+  if (/^(?:lưu\s+lại|lưu\s+file|save)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã lưu (Ctrl+S).', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+s' })] };
+  }
+  if (/^(?:nhấn\s+enter|bấm\s+enter|gửi\s+đi)$/iu.test(lower)) {
+    return { done: true, reply: 'Đã nhấn Enter.', subgoals: [], actions: [makeAction('key', { arg: 'enter' })] };
+  }
+
   return null;
+}
+
+function buildAntiLoopContext(hist, goal) {
+  const prevClicks = [];
+  const prevClickIds = new Set();
+  const prevKeys = new Set();
+  const prevOpens = new Set();
+  // Only treat clicks/IDs from steps where screen did NOT change (or immediately preceding identical action) as blocked,
+  // plus always block repeating identical open() or win+tab!
+  const histText = hist.join(' | ');
+  for (const cm of histText.matchAll(/(?:double_click|right_click|click)\((\d+),(\d+)\)/gi)) {
+    prevClicks.push([Number(cm[1]), Number(cm[2])]);
+  }
+  for (const im of histText.matchAll(/click_id\(#(\d+)/gi)) {
+    prevClickIds.add(Number(im[1]));
+  }
+  for (const km of histText.matchAll(/key\(([^)]+)\)/gi)) {
+    prevKeys.add(km[1].trim().toLowerCase());
+  }
+  for (const om of histText.matchAll(/open\(([^)]+)\)/gi)) {
+    prevOpens.add(om[1].trim().toLowerCase().replace(/\/+$/, ''));
+  }
+
+  const filterAction = a => {
+    if (!a || typeof a !== 'object') return { allowed: false, blocked: false };
+    const k = String(a.kind || '').trim().toLowerCase();
+    if (!VALID_ACTION_KINDS.has(k)) return { allowed: false, blocked: false };
+    const argVal = String(a.arg || '').trim();
+    const numVal = Math.trunc(Number(a.num) || 0);
+
+    if (k === 'key') {
+      const kl = argVal.toLowerCase();
+      if ((kl === 'win+tab' || kl === 'ctrl+alt+tab') && (hist.length > 0 || !/\b(?:task\s*view|cửa\s+sổ)\b/i.test(goal))) {
+        return { allowed: false, blocked: true };
+      }
+      if (prevKeys.has(kl) && kl !== 'enter' && kl !== 'tab' && kl !== 'backspace' && !kl.startsWith('volume_')) {
+        return { allowed: false, blocked: true };
+      }
+    } else if (k === 'open') {
+      const ol = argVal.toLowerCase().replace(/\/+$/, '');
+      if (ol && prevOpens.has(ol)) {
+        return { allowed: false, blocked: true };
+      }
+    } else if (k === 'click_id') {
+      if (numVal <= 0) return { allowed: false, blocked: false };
+      if (prevClickIds.has(numVal)) {
+        return { allowed: false, blocked: true };
+      }
+    } else if (k === 'click' || k === 'double_click' || k === 'right_click') {
+      const ax = Number(a.x) || 0;
+      const ay = Number(a.y) || 0;
+      if (numVal > 0 && prevClickIds.has(numVal)) {
+        return { allowed: false, blocked: true };
+      }
+      if (numVal <= 0 && prevClicks.some(([px, py]) => Math.hypot(ax - px, ay - py) <= 24)) {
+        return { allowed: false, blocked: true };
+      }
+    }
+
+    return {
+      allowed: true,
+      blocked: false,
+      normalized: {
+        kind: k,
+        x: Number(a.x) || 0,
+        y: Number(a.y) || 0,
+        toX: Number(a.toX) || 0,
+        toY: Number(a.toY) || 0,
+        arg: argVal,
+        num: numVal,
+      },
+    };
+  };
+
+  return { filterAction };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -739,6 +1248,8 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    const isSpeculative = String(req.headers['x-speculative'] || '') === '1';
+    const windowContext = decodeWindowContextHeader(req);
     const rawMime = String(req.headers['content-type'] || 'audio/wav').split(';')[0].trim().toLowerCase() || 'audio/wav';
     const isWav = rawMime.includes('wav') || (rawBuf.length > 44 && rawBuf.subarray(0, 4).toString('ascii') === 'RIFF');
     const fileExt = isWav ? 'wav' : rawMime.includes('ogg') ? 'ogg' : rawMime.includes('mp4') ? 'm4a' : 'webm';
@@ -755,15 +1266,15 @@ const server = http.createServer(async (req, res) => {
     const effMode = VALID_MODES.has(reqMode) ? reqMode : settings.voiceMode;
 
     try {
-      const cleanText = await transcribeAudioBuffer(rawBuf, blobType, fileExt);
+      const cleanText = await transcribeAudioBuffer(rawBuf, blobType, fileExt, windowContext);
       let replyText = null;
-      if (effMode === 'ask' && cleanText.length > 0) {
+      if (!isSpeculative && effMode === 'ask' && cleanText.length > 0) {
         replyText = await runTextAsk(cleanText);
         if (replyText) replyText = replyText.replace(/[\p{Extended_Pictographic}\uFE0F]/gu, '').trim();
       }
 
       const durationMs = Math.max(1, Date.now() - t0);
-      if (cleanText.length > 0) {
+      if (!isSpeculative && cleanText.length > 0) {
         const item = {
           at: new Date().toISOString(),
           text: cleanText,
@@ -782,6 +1293,7 @@ const server = http.createServer(async (req, res) => {
 
       sendJson(res, 200, {
         ok: true,
+        speculative: isSpeculative,
         text: cleanText,
         reply: replyText,
         mode: effMode,
@@ -798,6 +1310,10 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && pathOnly === '/api/voice/agent-step') {
     if (!verifyToken(req)) { sendJson(res, 403, { error: 'Invalid control token' }); return; }
     const t0 = Date.now();
+    const wantNdjsonStream =
+      urlObj.searchParams.get('stream') === '1' ||
+      String(req.headers.accept || '').includes('application/x-ndjson');
+
     let payload = {};
     try {
       const raw = await readBodyBuffer(req);
@@ -813,69 +1329,187 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    const step = Math.max(1, Math.min(4, Number(payload.step) || 1));
-    const maxSteps = Math.max(1, Math.min(4, Number(payload.maxSteps) || 3));
+    const step = Math.max(1, Math.min(8, Number(payload.step) || 1));
+    const maxSteps = Math.max(1, Math.min(8, Number(payload.maxSteps) || 6));
+    const fromSpeculative = Boolean(payload.fromSpeculative);
+    const speculativeAudioSec = Math.max(0, Number(payload.audioSec) || 0);
+
+    if (step === 1 && fromSpeculative) {
+      runtimeStats.speculativeHits += 1;
+      if (speculativeAudioSec > 0) {
+        runtimeStats.totalAudioSec = Math.round((runtimeStats.totalAudioSec + speculativeAudioSec) * 10) / 10;
+      }
+    }
 
     const nowMs = Date.now();
     runtimeStats.sessionTurns = runtimeStats.sessionTurns.filter(t => t && nowMs - (t.atMs || 0) <= 20 * 60_000).slice(-8);
 
+    // Check <3ms Instant Local Router on Step 1
     if (step === 1) {
       const fastHit = tryInstantFastPath(goal);
       if (fastHit) {
         const fastDur = Math.max(1, Date.now() - t0);
+        runtimeStats.fastPathHits += 1;
         recordSessionTurn(goal, fastHit.reply, fastHit.actions);
         if (runtimeStats.lastItem && runtimeStats.lastItem.text === goal) {
           runtimeStats.lastItem.reply = fastHit.reply;
           runtimeStats.lastItem.mode = 'agent';
           runtimeStats.lastItem.durationMs = (runtimeStats.lastItem.durationMs || 0) + fastDur;
         } else {
-          const item = { at: new Date().toISOString(), text: goal, reply: fastHit.reply, mode: 'agent', audioSec: 0, durationMs: fastDur };
+          const item = {
+            at: new Date().toISOString(),
+            text: goal,
+            reply: fastHit.reply,
+            mode: 'agent',
+            audioSec: speculativeAudioSec,
+            durationMs: fastDur,
+          };
           runtimeStats.totalCount += 1;
           runtimeStats.lastItem = item;
           runtimeStats.recentItems.unshift(item);
           if (runtimeStats.recentItems.length > 12) runtimeStats.recentItems.length = 12;
         }
         broadcastStatus();
-        sendJson(res, 200, {
+
+        const fastResult = {
           ok: true,
           step: 1,
           reply: fastHit.reply,
-          done: true,
+          done: Boolean(fastHit.done),
           fastPath: true,
+          subgoals: fastHit.subgoals || [],
           actions: fastHit.actions,
+          earlyCount: 0,
           durationMs: fastDur,
-        });
+        };
+        if (wantNdjsonStream) {
+          const line = JSON.stringify({ type: 'plan_done', ...fastResult }) + '\n';
+          res.writeHead(200, {
+            'Content-Type': 'application/x-ndjson; charset=utf-8',
+            'Cache-Control': 'no-store',
+          });
+          res.end(line);
+        } else {
+          sendJson(res, 200, fastResult);
+        }
         return;
       }
     }
 
     const sw = Math.max(320, Number(payload.screenWidth) || 1920);
     const sh = Math.max(240, Number(payload.screenHeight) || 1080);
+    const monIdx = Number.isInteger(payload.monitorIndex) ? payload.monitorIndex : 0;
+    const activeWinTitle = String(payload.activeWindowTitle || '').trim().slice(0, 180);
     const normCurX = Math.max(0, Math.min(1000, Math.round(((Number(payload.cursorX) || 0) / sw) * 1000)));
     const normCurY = Math.max(0, Math.min(1000, Math.round(((Number(payload.cursorY) || 0) / sh) * 1000)));
     const frames = Array.isArray(payload.frames)
       ? payload.frames.filter(f => typeof f === 'string' && f.startsWith('data:image/')).slice(-2)
       : [];
-    const hist = Array.isArray(payload.history)
-      ? payload.history.map(x => String(x || '').trim()).filter(Boolean).slice(-6)
+    const focusCrop = (typeof payload.focusCrop === 'string' && payload.focusCrop.startsWith('data:image/'))
+      ? payload.focusCrop
+      : '';
+    const focusCropLabel = String(payload.focusCropLabel || '').trim().slice(0, 160);
+    const uiMarks = Array.isArray(payload.uiMarks)
+      ? payload.uiMarks
+          .filter(m => m && Number.isInteger(Number(m.id)) && Number(m.id) > 0)
+          .slice(0, 36)
+          .map(m => ({
+            id: Number(m.id),
+            role: String(m.role || 'Control').slice(0, 28),
+            name: String(m.name || '').replace(/\s+/g, ' ').trim().slice(0, 72),
+            x: Math.max(0, Math.min(1000, Math.round(Number(m.x) || 0))),
+            y: Math.max(0, Math.min(1000, Math.round(Number(m.y) || 0))),
+          }))
       : [];
+    const hist = Array.isArray(payload.history)
+      ? payload.history.map(x => String(x || '').trim()).filter(Boolean).slice(-8)
+      : [];
+    const prevSubgoals = Array.isArray(payload.subgoals)
+      ? payload.subgoals
+          .filter(sg => sg && typeof sg.title === 'string' && sg.title.trim())
+          .slice(0, 8)
+          .map(sg => ({ title: sg.title.trim().slice(0, 100), done: Boolean(sg.done) }))
+      : [];
+    const verificationNote = String(payload.verificationNote || '').trim().slice(0, 260);
 
     const priorTurnsBlock = runtimeStats.sessionTurns.length > 0
-      ? 'Ngữ cảnh các câu hội thoại gần nhất trong phiên (dùng để hiểu mạch nói chuyện liên tiếp như "nó", "mở chưa?", "mở lại", "cái đầu tiên"):\n' +
+      ? 'Ngữ cảnh các câu hội thoại gần nhất trong phiên (dùng để hiểu mạch nói chuyện liên tiếp như "nó", "mở chưa?", "mở lại", "bài đầu tiên"):\n' +
         runtimeStats.sessionTurns
           .map((t, idx) => `  ${idx + 1}. Người dùng: "${t.userText}" -> Đã chạy: [${t.actionsSummary}] -> Trả lời: "${t.reply}"`)
           .join('\n') + '\n'
       : '';
 
+    const uiaBlock = uiMarks.length > 0
+      ? 'Danh sách phần tử tương tác thực tế từ Win32 UIAutomation [#ID] (trùng khớp nhãn vàng [#ID] trên ảnh — ưu tiên dùng `click_id` hoặc `type`/`type_enter` kèm `num=ID`):\n' +
+        uiMarks.map(m => `  [#${m.id}] ${m.role}${m.name ? ` "${m.name}"` : ''} @ (${m.x}, ${m.y})`).join('\n') + '\n'
+      : '';
+
+    const subgoalBlock = prevSubgoals.length > 0
+      ? 'Tiến độ subgoals hiện tại:\n' +
+        prevSubgoals.map((sg, idx) => `  ${idx + 1}. [${sg.done ? 'DONE' : 'PENDING'}] ${sg.title}`).join('\n') + '\n'
+      : '';
+
+    const verifyBlock = verificationNote
+      ? `Kiểm chứng hậu thao tác ngay trước bước này: ${verificationNote}\n`
+      : '';
+
     const userPromptText =
       priorTurnsBlock +
       `Yêu cầu hiện tại của người dùng: "${goal}"\n` +
-      `Bước: ${step}/${maxSteps} | Độ phân giải thật: ${sw}x${sh} | Tọa độ chuột hiện tại (thang 0..1000): (${normCurX}, ${normCurY})\n` +
+      `Bước: ${step}/${maxSteps} | Màn hình #${monIdx + 1} (${sw}x${sh})${activeWinTitle ? ` | Cửa sổ Foreground: "${activeWinTitle}"` : ''} | Chuột (0..1000): (${normCurX}, ${normCurY})\n` +
       `Lịch sử thao tác trong câu này: ${hist.length ? hist.join(' -> ') : '(bước đầu tiên)'}\n` +
+      verifyBlock +
+      subgoalBlock +
+      uiaBlock +
       (step >= maxSteps ? 'Đây là bước cuối cùng, bắt buộc đặt done=true và tóm tắt kết quả.' : '');
 
+    const antiLoop = buildAntiLoopContext(hist, goal);
+    const earlyDispatched = [];
+    let inspectedRawCount = 0;
+    let loopBlocked = false;
+
+    if (wantNdjsonStream) {
+      res.socket?.setNoDelay?.(true);
+      res.writeHead(200, {
+        'Content-Type': 'application/x-ndjson; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Accel-Buffering': 'no',
+      });
+    }
+
+    const onPartialText = wantNdjsonStream
+      ? partial => {
+          if (res.destroyed || res.writableEnded) return;
+          const extracted = extractCompletedActionsFromPartialJson(partial);
+          while (inspectedRawCount < extracted.length && earlyDispatched.length < 6) {
+            const cand = extracted[inspectedRawCount++];
+            const check = antiLoop.filterAction(cand);
+            if (check.blocked) {
+              loopBlocked = true;
+              continue;
+            }
+            if (!check.allowed) continue;
+            // Stream the very first executable action immediately (300-500ms head start while reply generates!)
+            if (earlyDispatched.length === 0 && check.normalized.kind !== 'wait') {
+              earlyDispatched.push(check.normalized);
+              runtimeStats.earlyStreamActions += 1;
+              try {
+                res.write(JSON.stringify({ type: 'early_action', index: 0, action: check.normalized }) + '\n');
+              } catch {}
+            }
+          }
+        }
+      : null;
+
     try {
-      const rawPlanText = await callVisionPlanner(frames, userPromptText);
+      const rawPlanText = await callVisionPlannerStream({
+        frames,
+        focusCrop,
+        focusCropLabel,
+        userPromptText,
+        onPartialText,
+      });
+
       let plan = null;
       try {
         plan = JSON.parse(rawPlanText);
@@ -886,7 +1520,12 @@ const server = http.createServer(async (req, res) => {
         }
       }
       if (!plan || typeof plan !== 'object') {
-        sendJson(res, 502, { error: 'Model did not return valid JSON plan', raw: rawPlanText.slice(0, 220) });
+        const errPayload = { ok: false, error: 'Model did not return valid JSON plan', raw: rawPlanText.slice(0, 220) };
+        if (wantNdjsonStream) {
+          res.end(JSON.stringify({ type: 'plan_error', ...errPayload }) + '\n');
+        } else {
+          sendJson(res, 502, errPayload);
+        }
         return;
       }
 
@@ -894,71 +1533,44 @@ const server = http.createServer(async (req, res) => {
         .replace(/[\p{Extended_Pictographic}\uFE0F]/gu, '')
         .replace(/\s{2,}/g, ' ')
         .trim();
+
+      const outSubgoals = Array.isArray(plan.subgoals)
+        ? plan.subgoals
+            .filter(sg => sg && typeof sg.title === 'string' && sg.title.trim())
+            .slice(0, 8)
+            .map(sg => ({ title: sg.title.trim().slice(0, 100), done: Boolean(sg.done) }))
+        : prevSubgoals;
+
       const rawActions = Array.isArray(plan.actions) ? plan.actions.slice(0, 6) : [];
-
-      const prevClicks = [];
-      const prevKeys = new Set();
-      const prevOpens = new Set();
-      const histText = hist.join(' | ');
-      for (const cm of histText.matchAll(/(?:double_click|right_click|click)\((\d+),(\d+)\)/gi)) {
-        prevClicks.push([Number(cm[1]), Number(cm[2])]);
-      }
-      for (const km of histText.matchAll(/key\(([^)]+)\)/gi)) {
-        prevKeys.add(km[1].trim().toLowerCase());
-      }
-      for (const om of histText.matchAll(/open\(([^)]+)\)/gi)) {
-        prevOpens.add(om[1].trim().toLowerCase().replace(/\/+$/, ''));
-      }
-
-      let loopBlocked = false;
+      const freshAntiLoop = buildAntiLoopContext(hist, goal);
       const actions = [];
-      for (const a of rawActions) {
-        if (!a || typeof a !== 'object') continue;
-        const k = String(a.kind || '').trim().toLowerCase();
-        const argVal = String(a.arg || '').trim();
-        if (k === 'key') {
-          const kl = argVal.toLowerCase();
-          if ((kl === 'win+tab' || kl === 'ctrl+alt+tab') && (hist.length > 0 || !/\b(?:task\s*view|cửa\s+sổ)\b/i.test(goal))) {
-            loopBlocked = true;
-            continue;
-          }
-          if (prevKeys.has(kl)) {
-            loopBlocked = true;
-            continue;
-          }
-        } else if (k === 'open') {
-          const ol = argVal.toLowerCase().replace(/\/+$/, '');
-          if (ol && prevOpens.has(ol)) {
-            loopBlocked = true;
-            continue;
-          }
-        } else if (k === 'click' || k === 'double_click' || k === 'right_click') {
-          const ax = Number(a.x) || 0;
-          const ay = Number(a.y) || 0;
-          if (prevClicks.some(([px, py]) => Math.hypot(ax - px, ay - py) <= 28)) {
-            loopBlocked = true;
-            continue;
-          }
+
+      if (earlyDispatched.length > 0) {
+        actions.push(earlyDispatched[0]);
+      }
+
+      const startIdx = earlyDispatched.length > 0 ? 1 : 0;
+      for (let idx = startIdx; idx < rawActions.length; idx++) {
+        const check = freshAntiLoop.filterAction(rawActions[idx]);
+        if (check.blocked) {
+          loopBlocked = true;
+          continue;
         }
-        actions.push({
-          kind: k,
-          x: Number(a.x) || 0,
-          y: Number(a.y) || 0,
-          toX: Number(a.toX) || 0,
-          toY: Number(a.toY) || 0,
-          arg: argVal,
-          num: Math.trunc(Number(a.num) || 0),
-        });
+        if (check.allowed) {
+          actions.push(check.normalized);
+        }
       }
 
       const nonWaitActions = actions.filter(a => a.kind !== 'wait');
       const onlyOpen = nonWaitActions.length > 0 && nonWaitActions.every(a => a.kind === 'open');
-      const hasMultiStepIntent = /\b(?:rồi|sau\s+đó|xong\s+rồi|tiếp\s+theo|then)\b/i.test(goal);
+      const hasMultiStepIntent =
+        /\b(?:rồi|sau\s+đó|xong(?:\s+rồi)?|tiếp\s+theo|then|soạn|gửi|điền|viết|bấm\s+vào|chọn|phát\s+bài)\b/iu.test(goal) ||
+        outSubgoals.some(sg => !sg.done);
       let done = Boolean(plan.done);
       if (step >= maxSteps || loopBlocked || nonWaitActions.length === 0 || (onlyOpen && !hasMultiStepIntent)) {
         done = true;
       }
-      const finalActions = done ? nonWaitActions : actions;
+      const finalActions = done && earlyDispatched.length === 0 ? nonWaitActions : actions;
       const durationMs = Math.max(1, Date.now() - t0);
 
       recordSessionTurn(goal, reply, finalActions);
@@ -967,7 +1579,14 @@ const server = http.createServer(async (req, res) => {
         runtimeStats.lastItem.mode = 'agent';
         runtimeStats.lastItem.durationMs = (runtimeStats.lastItem.durationMs || 0) + durationMs;
       } else if (step === 1) {
-        const item = { at: new Date().toISOString(), text: goal, reply, mode: 'agent', audioSec: 0, durationMs };
+        const item = {
+          at: new Date().toISOString(),
+          text: goal,
+          reply,
+          mode: 'agent',
+          audioSec: speculativeAudioSec,
+          durationMs,
+        };
         runtimeStats.totalCount += 1;
         runtimeStats.lastItem = item;
         runtimeStats.recentItems.unshift(item);
@@ -975,16 +1594,29 @@ const server = http.createServer(async (req, res) => {
       }
       broadcastStatus();
 
-      sendJson(res, 200, {
+      const donePayload = {
         ok: true,
         step,
         reply,
         done,
+        subgoals: outSubgoals,
         actions: finalActions,
+        earlyCount: earlyDispatched.length,
         durationMs,
-      });
+      };
+
+      if (wantNdjsonStream) {
+        res.end(JSON.stringify({ type: 'plan_done', ...donePayload }) + '\n');
+      } else {
+        sendJson(res, 200, donePayload);
+      }
     } catch (err) {
-      sendJson(res, 502, { error: err?.message || 'Agent execution failed' });
+      const errMsg = err?.message || 'Agent execution failed';
+      if (wantNdjsonStream) {
+        res.end(JSON.stringify({ type: 'plan_error', ok: false, error: errMsg }) + '\n');
+      } else {
+        sendJson(res, 502, { error: errMsg });
+      }
     }
     return;
   }

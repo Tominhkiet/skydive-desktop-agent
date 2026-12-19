@@ -1,7 +1,7 @@
 {
   "name": "skydive-desktop-agent",
-  "version": "1.0.0",
-  "description": "Real-time voice + continuous 4-FPS screen-aware desktop computer-use agent for Windows (supports OpenAI-compatible APIs and Codex CLI login).",
+  "version": "1.1.0",
+  "description": "Real-time voice + UIA Set-of-Mark screen-aware multi-step desktop computer-use agent for Windows (supports OpenAI-compatible APIs and Codex CLI login).",
   "type": "module",
   "main": "src/server.mjs",
   "scripts": {

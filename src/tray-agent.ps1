@@ -19,28 +19,58 @@ if ($Port -le 0) {
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName WindowsBase
+Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing,UIAutomationClient,UIAutomationTypes,WindowsBase -TypeDefinition @"
 using System;
 using System.IO;
+using System.Text;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows.Forms;
+using System.Windows.Automation;
 
 public static class SkydiveTrayIcon {
   [DllImport("user32.dll", CharSet = CharSet.Auto)]
   public static extern bool DestroyIcon(IntPtr handle);
 }
 
+public sealed class SkydiveUiMark {
+  public int Id;
+  public string Role;
+  public string Name;
+  public int NormX;
+  public int NormY;
+  public int ScreenX;
+  public int ScreenY;
+}
+
+public sealed class SkydiveFocusDiag {
+  public string WindowTitle;
+  public string FocusRole;
+  public bool HasCaret;
+}
+
 public sealed class SkydiveScreenFrame {
   public string DataUrl;
+  public string FocusCropDataUrl;
+  public string FocusCropLabel;
   public byte[] LumaSig;
+  public int MonitorIndex;
+  public int MonitorLeft;
+  public int MonitorTop;
   public int ScreenWidth;
   public int ScreenHeight;
   public int CursorX;
   public int CursorY;
+  public string ActiveWindowTitle;
+  public SkydiveUiMark[] UiMarks;
   public bool CaptureOk;
   public DateTime CapturedUtc;
 }
@@ -66,14 +96,20 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
   private static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")]
   private static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")]
+  private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-  private static extern int GetClassNameW(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+  private static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  private static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   private static extern int GetWindowTextLengthW(IntPtr hWnd);
   [DllImport("user32.dll")]
   private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
   [DllImport("user32.dll")]
   private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("user32.dll")]
+  private static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
   [DllImport("kernel32.dll")]
   private static extern uint GetCurrentThreadId();
   private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -110,6 +146,27 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
   private delegate void WaveInProc(IntPtr hwi, uint uMsg, IntPtr dwInstance, IntPtr dwParam1, IntPtr dwParam2);
 
   [StructLayout(LayoutKind.Sequential)]
+  private struct RECT {
+    public int Left;
+    public int Top;
+    public int Right;
+    public int Bottom;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  private struct GUITHREADINFO {
+    public int cbSize;
+    public int flags;
+    public IntPtr hwndActive;
+    public IntPtr hwndFocus;
+    public IntPtr hwndCapture;
+    public IntPtr hwndMenuOwner;
+    public IntPtr hwndMoveSize;
+    public IntPtr hwndCaret;
+    public RECT rcCaret;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
   private struct WAVEFORMATEX {
     public ushort wFormatTag;
     public ushort nChannels;
@@ -133,9 +190,22 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
   }
 
   private static ImageCodecInfo _jpegCodec;
+  private static volatile int _activeMonLeft = 0;
+  private static volatile int _activeMonTop = 0;
+  private static volatile int _activeMonWidth = 1920;
+  private static volatile int _activeMonHeight = 1080;
 
   static SkydiveNative() {
     try { SetProcessDPIAware(); } catch {}
+    try {
+      if (Screen.PrimaryScreen != null) {
+        Rectangle b = Screen.PrimaryScreen.Bounds;
+        _activeMonLeft = b.Left;
+        _activeMonTop = b.Top;
+        _activeMonWidth = Math.Max(320, b.Width);
+        _activeMonHeight = Math.Max(240, b.Height);
+      }
+    } catch {}
   }
 
   private static ImageCodecInfo GetJpegCodec() {
@@ -164,10 +234,13 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
   private volatile int _noiseFloor = 130;
   private volatile bool _hasSpoken = false;
   private volatile bool _vadTriggered = false;
+  private volatile bool _speculativeReady = false;
+  private bool _speculativeDispatched = false;
+  private int _speculativeSpokenSnap = 0;
   private int _speechChunks = 0;
   private int _silenceMs = 0;
   private int _totalRecMs = 0;
-  private int _spokenMs = 0;
+  private volatile int _spokenMs = 0;
   private int _peakRms = 0;
   private int _hwSampleRate = 48000;
   private int _hwChannels = 2;
@@ -193,6 +266,12 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
     return true;
   }
 
+  public bool ConsumeSpeculativeReady() {
+    if (!_speculativeReady) return false;
+    _speculativeReady = false;
+    return true;
+  }
+
   protected override void WndProc(ref Message m) {
     if (m.Msg == 0x0312) {
       int id = m.WParam.ToInt32();
@@ -201,6 +280,51 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
       return;
     }
     base.WndProc(ref m);
+  }
+
+  public static string GetWindowTitleSafe(IntPtr hWnd) {
+    if (hWnd == IntPtr.Zero) return "";
+    try {
+      int len = GetWindowTextLengthW(hWnd);
+      if (len <= 0) return "";
+      int cap = Math.Min(220, len + 2);
+      StringBuilder sb = new StringBuilder(cap);
+      GetWindowTextW(hWnd, sb, cap);
+      return sb.ToString().Trim();
+    } catch {
+      return "";
+    }
+  }
+
+  public static string GetOpenWindowsVocabularyB64() {
+    try {
+      List<string> titles = new List<string>();
+      HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+      IntPtr hFg = GetForegroundWindow();
+      string fgTitle = GetWindowTitleSafe(hFg);
+      if (!string.IsNullOrEmpty(fgTitle) && fgTitle != "SkydiveHotkeySink" && fgTitle != "Program Manager") {
+        titles.Add(fgTitle);
+        seen.Add(fgTitle);
+      }
+      EnumWindows(delegate(IntPtr hWnd, IntPtr lParam) {
+        if (titles.Count >= 9) return false;
+        if (!IsWindowVisible(hWnd)) return true;
+        string t = GetWindowTitleSafe(hWnd);
+        if (string.IsNullOrEmpty(t) || t.Length < 2) return true;
+        if (t == "Program Manager" || t == "SkydiveHotkeySink" || t == "Skydive Desktop Agent") return true;
+        if (!seen.Contains(t)) {
+          seen.Add(t);
+          titles.Add(t.Length > 72 ? t.Substring(0, 72) : t);
+        }
+        return true;
+      }, IntPtr.Zero);
+      if (titles.Count == 0) return "";
+      string joined = string.Join(" | ", titles.ToArray());
+      if (joined.Length > 400) joined = joined.Substring(0, 400);
+      return Convert.ToBase64String(Encoding.UTF8.GetBytes(joined));
+    } catch {
+      return "";
+    }
   }
 
   private static int ReadStereoChannelSample(byte[] buf, int frameIdx, int mode) {
@@ -297,13 +421,28 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
               if ((_speechChunks >= 3 && _peakRms >= speechThresh + 75) || (_speechChunks >= 2 && _peakRms >= speechThresh + 200)) {
                 _hasSpoken = true;
               }
+              if (_speculativeDispatched && _spokenMs > _speculativeSpokenSnap + 90) {
+                _speculativeDispatched = false;
+                _speculativeReady = false;
+              }
             } else if (_hasSpoken) {
               if (rms >= continueThresh) {
                 _spokenMs += chunkMs;
                 _silenceMs = 0;
+                if (_speculativeDispatched && _spokenMs > _speculativeSpokenSnap + 90) {
+                  _speculativeDispatched = false;
+                  _speculativeReady = false;
+                }
               } else {
                 _silenceMs += chunkMs;
-                int needSilenceMs = _spokenMs <= 1500 ? 1050 : 1250;
+                // Phase 1: Speculative Early-STT snapshot at 480ms silence while keeping microphone open!
+                if (!_speculativeDispatched && _spokenMs >= 280 && _silenceMs >= 480) {
+                  _speculativeDispatched = true;
+                  _speculativeSpokenSnap = _spokenMs;
+                  _speculativeReady = true;
+                }
+                // Phase 2: Confirmed End-of-Turn VAD
+                int needSilenceMs = _spokenMs <= 1600 ? 920 : 1080;
                 if (_silenceMs >= needSilenceMs) {
                   _vadTriggered = true;
                 }
@@ -372,6 +511,9 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
       _currentRms = 0;
       _hasSpoken = false;
       _vadTriggered = false;
+      _speculativeReady = false;
+      _speculativeDispatched = false;
+      _speculativeSpokenSnap = 0;
       _speechChunks = 0;
       _silenceMs = 0;
       _totalRecMs = 0;
@@ -397,39 +539,7 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
     }
   }
 
-  public byte[] StopRecording() {
-    IntPtr hLocal = IntPtr.Zero;
-    int wavRate = 24000;
-    lock (_sync) {
-      if (!_recording && _hWave == IntPtr.Zero) return null;
-      _recording = false;
-      _vadTriggered = false;
-      hLocal = _hWave;
-      wavRate = Math.Max(16000, _outSampleRate);
-    }
-    if (hLocal != IntPtr.Zero) {
-      try { waveInReset(hLocal); } catch {}
-    }
-    byte[] pcmBytes = null;
-    lock (_sync) {
-      int hdrSize = Marshal.SizeOf(typeof(WAVEHDR));
-      for (int i = 0; i < _hdrPtrs.Count; i++) {
-        try { waveInUnprepareHeader(hLocal, _hdrPtrs[i], hdrSize); } catch {}
-        Marshal.FreeHGlobal(_hdrPtrs[i]);
-        Marshal.FreeHGlobal(_bufPtrs[i]);
-      }
-      _hdrPtrs.Clear();
-      _bufPtrs.Clear();
-      if (hLocal != IntPtr.Zero) {
-        try { waveInClose(hLocal); } catch {}
-      }
-      _hWave = IntPtr.Zero;
-      if (_pcmStream != null) {
-        pcmBytes = _pcmStream.ToArray();
-        _pcmStream.Dispose();
-        _pcmStream = null;
-      }
-    }
+  private static byte[] EncodePcmWithAgcToWav(byte[] pcmBytes, int wavRate) {
     if (pcmBytes == null || pcmBytes.Length < 640) return null;
     int totalSamples = pcmBytes.Length / 2;
     if (totalSamples > 200) {
@@ -479,9 +589,9 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
     }
     using (MemoryStream ms = new MemoryStream(44 + pcmBytes.Length))
     using (BinaryWriter bw = new BinaryWriter(ms)) {
-      bw.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));
+      bw.Write(Encoding.ASCII.GetBytes("RIFF"));
       bw.Write((uint)(36 + pcmBytes.Length));
-      bw.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt "));
+      bw.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
       bw.Write((uint)16);
       bw.Write((ushort)1);
       bw.Write((ushort)1);
@@ -489,20 +599,246 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
       bw.Write((uint)(wavRate * 2));
       bw.Write((ushort)2);
       bw.Write((ushort)16);
-      bw.Write(System.Text.Encoding.ASCII.GetBytes("data"));
+      bw.Write(Encoding.ASCII.GetBytes("data"));
       bw.Write((uint)pcmBytes.Length);
       bw.Write(pcmBytes);
       return ms.ToArray();
     }
   }
 
+  public byte[] SnapshotCurrentWav() {
+    byte[] copy = null;
+    int wavRate = 24000;
+    lock (_sync) {
+      if (!_recording || _pcmStream == null || _pcmStream.Length < 1600) return null;
+      copy = _pcmStream.ToArray();
+      wavRate = Math.Max(16000, _outSampleRate);
+    }
+    return EncodePcmWithAgcToWav(copy, wavRate);
+  }
+
+  public byte[] StopRecording() {
+    IntPtr hLocal = IntPtr.Zero;
+    int wavRate = 24000;
+    lock (_sync) {
+      if (!_recording && _hWave == IntPtr.Zero) return null;
+      _recording = false;
+      _vadTriggered = false;
+      _speculativeReady = false;
+      hLocal = _hWave;
+      wavRate = Math.Max(16000, _outSampleRate);
+    }
+    if (hLocal != IntPtr.Zero) {
+      try { waveInReset(hLocal); } catch {}
+    }
+    byte[] pcmBytes = null;
+    lock (_sync) {
+      int hdrSize = Marshal.SizeOf(typeof(WAVEHDR));
+      for (int i = 0; i < _hdrPtrs.Count; i++) {
+        try { waveInUnprepareHeader(hLocal, _hdrPtrs[i], hdrSize); } catch {}
+        Marshal.FreeHGlobal(_hdrPtrs[i]);
+        Marshal.FreeHGlobal(_bufPtrs[i]);
+      }
+      _hdrPtrs.Clear();
+      _bufPtrs.Clear();
+      if (hLocal != IntPtr.Zero) {
+        try { waveInClose(hLocal); } catch {}
+      }
+      _hWave = IntPtr.Zero;
+      if (_pcmStream != null) {
+        pcmBytes = _pcmStream.ToArray();
+        _pcmStream.Dispose();
+        _pcmStream = null;
+      }
+    }
+    return EncodePcmWithAgcToWav(pcmBytes, wavRate);
+  }
+
+  private static Screen ResolveTargetScreen(out int monIdx) {
+    monIdx = 0;
+    try {
+      Screen[] all = Screen.AllScreens;
+      if (all == null || all.Length == 0) return Screen.PrimaryScreen;
+      Point probe = Cursor.Position;
+      IntPtr hFg = GetForegroundWindow();
+      if (hFg != IntPtr.Zero) {
+        RECT r;
+        if (GetWindowRect(hFg, out r) && (r.Right - r.Left) >= 80 && (r.Bottom - r.Top) >= 80) {
+          probe = new Point((r.Left + r.Right) / 2, (r.Top + r.Bottom) / 2);
+        }
+      }
+      for (int i = 0; i < all.Length; i++) {
+        if (all[i].Bounds.Contains(probe)) {
+          monIdx = i;
+          return all[i];
+        }
+      }
+      for (int i = 0; i < all.Length; i++) {
+        if (all[i].Primary) { monIdx = i; return all[i]; }
+      }
+      return all[0];
+    } catch {
+      return Screen.PrimaryScreen;
+    }
+  }
+
+  private static string ShortControlRole(ControlType ct) {
+    if (ct == null) return "Control";
+    string p = ct.ProgrammaticName ?? "Control";
+    int dot = p.LastIndexOf('.');
+    return dot >= 0 ? p.Substring(dot + 1) : p;
+  }
+
+  private static SkydiveUiMark[] CollectForegroundUiMarks(Rectangle monBounds, int maxMarks, int budgetMs) {
+    IntPtr hFg = GetForegroundWindow();
+    if (hFg == IntPtr.Zero) return new SkydiveUiMark[0];
+    List<SkydiveUiMark> marks = new List<SkydiveUiMark>();
+    try {
+      Task worker = Task.Run(delegate {
+        try {
+          AutomationElement root = AutomationElement.FromHandle(hFg);
+          if (root == null) return;
+          Condition interactiveCond = new OrCondition(
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Hyperlink),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ComboBox),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.RadioButton),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem)
+          );
+          Condition visibleCond = new AndCondition(
+            new PropertyCondition(AutomationElement.IsOffscreenProperty, false),
+            interactiveCond
+          );
+          AutomationElementCollection found = root.FindAll(TreeScope.Descendants, visibleCond);
+          if (found == null) return;
+          int scanLimit = Math.Min(found.Count, 140);
+          int sw = Math.Max(1, monBounds.Width);
+          int sh = Math.Max(1, monBounds.Height);
+          for (int i = 0; i < scanLimit && marks.Count < maxMarks; i++) {
+            try {
+              AutomationElement el = found[i];
+              if (el == null) continue;
+              System.Windows.Rect wr = el.Current.BoundingRectangle;
+              if (wr.IsEmpty || double.IsInfinity(wr.Width) || double.IsNaN(wr.Width)) continue;
+              int rw = (int)Math.Round(wr.Width);
+              int rh = (int)Math.Round(wr.Height);
+              if (rw < 10 || rh < 10 || rh > 260) continue;
+              ControlType ct = el.Current.ControlType;
+              if (rw > (sw * 92) / 100 && ct != ControlType.Edit) continue;
+              int cx = (int)Math.Round(wr.Left + wr.Width * 0.5);
+              int cy = (int)Math.Round(wr.Top + wr.Height * 0.5);
+              if (cx < monBounds.Left || cx >= monBounds.Right || cy < monBounds.Top || cy >= monBounds.Bottom) continue;
+
+              bool dup = false;
+              for (int k = 0; k < marks.Count; k++) {
+                int dx = marks[k].ScreenX - cx;
+                int dy = marks[k].ScreenY - cy;
+                if (dx * dx + dy * dy <= 196) { dup = true; break; }
+              }
+              if (dup) continue;
+
+              string nm = (el.Current.Name ?? "").Trim();
+              if (string.IsNullOrEmpty(nm)) nm = (el.Current.AutomationId ?? "").Trim();
+              if (nm.Length > 68) nm = nm.Substring(0, 68);
+
+              SkydiveUiMark mk = new SkydiveUiMark();
+              mk.Id = marks.Count + 1;
+              mk.Role = ShortControlRole(ct);
+              mk.Name = nm;
+              mk.ScreenX = cx;
+              mk.ScreenY = cy;
+              mk.NormX = Math.Max(0, Math.Min(1000, (int)Math.Round(((double)(cx - monBounds.Left) / (double)Math.Max(1, sw - 1)) * 1000.0)));
+              mk.NormY = Math.Max(0, Math.Min(1000, (int)Math.Round(((double)(cy - monBounds.Top) / (double)Math.Max(1, sh - 1)) * 1000.0)));
+              marks.Add(mk);
+            } catch {}
+          }
+        } catch {}
+      });
+      if (!worker.Wait(Math.Max(20, budgetMs))) {
+        return new SkydiveUiMark[0];
+      }
+      return marks.ToArray();
+    } catch {
+      return new SkydiveUiMark[0];
+    }
+  }
+
+  public static SkydiveFocusDiag GetInputFocusDiagnostics() {
+    SkydiveFocusDiag diag = new SkydiveFocusDiag();
+    IntPtr hFg = GetForegroundWindow();
+    diag.WindowTitle = GetWindowTitleSafe(hFg);
+    diag.FocusRole = "None";
+    diag.HasCaret = false;
+    try {
+      uint dummy = 0;
+      uint tid = hFg != IntPtr.Zero ? GetWindowThreadProcessId(hFg, out dummy) : 0;
+      GUITHREADINFO gti = new GUITHREADINFO();
+      gti.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+      if (GetGUIThreadInfo(tid, ref gti)) {
+        if ((gti.flags & 0x00000001) != 0 || gti.hwndCaret != IntPtr.Zero) {
+          diag.HasCaret = true;
+        }
+        if (gti.hwndFocus != IntPtr.Zero) {
+          diag.FocusRole = "FocusedHwnd";
+        }
+      }
+    } catch {}
+    try {
+      string role = null;
+      Task t = Task.Run(delegate {
+        try {
+          AutomationElement fe = AutomationElement.FocusedElement;
+          if (fe != null) role = ShortControlRole(fe.Current.ControlType);
+        } catch {}
+      });
+      if (t.Wait(22) && !string.IsNullOrEmpty(role)) {
+        diag.FocusRole = role;
+        if (role == "Edit" || role == "Document") diag.HasCaret = true;
+      }
+    } catch {}
+    return diag;
+  }
+
+  private static string EncodeBitmapToJpegDataUrl(Bitmap bmp, long jpegQuality) {
+    using (MemoryStream ms = new MemoryStream(80 * 1024)) {
+      ImageCodecInfo codec = GetJpegCodec();
+      if (codec != null) {
+        using (EncoderParameters ep = new EncoderParameters(1)) {
+          ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, jpegQuality);
+          bmp.Save(ms, codec, ep);
+        }
+      } else {
+        bmp.Save(ms, ImageFormat.Jpeg);
+      }
+      return "data:image/jpeg;base64," + Convert.ToBase64String(ms.ToArray());
+    }
+  }
+
   public static SkydiveScreenFrame CaptureScreenSnapshot(int maxWidth, long jpegQuality) {
+    return CaptureScreenSnapshotEx(maxWidth, jpegQuality, false, false);
+  }
+
+  public static SkydiveScreenFrame CaptureScreenSnapshotEx(int maxWidth, long jpegQuality, bool includeUiMarks, bool includeFocusCrop) {
+    int monIdx = 0;
     Rectangle bounds = new Rectangle(0, 0, 1920, 1080);
     try {
-      if (Screen.PrimaryScreen != null) bounds = Screen.PrimaryScreen.Bounds;
+      Screen targetScr = ResolveTargetScreen(out monIdx);
+      if (targetScr != null) bounds = targetScr.Bounds;
     } catch {}
+
     int sw = Math.Max(320, bounds.Width);
     int sh = Math.Max(240, bounds.Height);
+    if (includeUiMarks || includeFocusCrop) {
+      _activeMonLeft = bounds.Left;
+      _activeMonTop = bounds.Top;
+      _activeMonWidth = sw;
+      _activeMonHeight = sh;
+    }
+
     int relX = sw / 2;
     int relY = sh / 2;
     try {
@@ -510,11 +846,19 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
       relX = cur.X - bounds.Left;
       relY = cur.Y - bounds.Top;
     } catch {}
+
+    IntPtr hFg = GetForegroundWindow();
+    string fgTitle = GetWindowTitleSafe(hFg);
+    SkydiveUiMark[] uiMarks = includeUiMarks ? CollectForegroundUiMarks(bounds, 28, 48) : new SkydiveUiMark[0];
+
     int dstW = sw > maxWidth ? maxWidth : sw;
     int dstH = Math.Max(180, (int)Math.Round((double)sh * (double)dstW / (double)sw));
 
-    byte[] sig = new byte[64];
+    // 16x16 = 256-cell luminance signature for sensitive post-action diff & screen-settle detection
+    byte[] sig = new byte[256];
     string dataUrl = "";
+    string focusCropUrl = "";
+    string focusCropLabel = "";
     bool copiedOk = false;
 
     using (Bitmap full = new Bitmap(sw, sh, PixelFormat.Format24bppRgb)) {
@@ -538,65 +882,130 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
           }
         }
       }
+
+      if (copiedOk && includeFocusCrop) {
+        try {
+          Rectangle cropRect = Rectangle.Empty;
+          if (hFg != IntPtr.Zero) {
+            RECT wr;
+            if (GetWindowRect(hFg, out wr)) {
+              Rectangle winRel = new Rectangle(wr.Left - bounds.Left, wr.Top - bounds.Top, wr.Right - wr.Left, wr.Bottom - wr.Top);
+              winRel.Intersect(new Rectangle(0, 0, sw, sh));
+              if (winRel.Width >= 200 && winRel.Height >= 140 && (winRel.Width * winRel.Height) < (sw * sh * 78) / 100) {
+                cropRect = winRel;
+                int nx0 = (cropRect.Left * 1000) / sw;
+                int ny0 = (cropRect.Top * 1000) / sh;
+                int nx1 = (cropRect.Right * 1000) / sw;
+                int ny1 = (cropRect.Bottom * 1000) / sh;
+                focusCropLabel = string.Format("Cửa sổ active '{0}' [x:{1}..{2}, y:{3}..{4}]",
+                  fgTitle.Length > 48 ? fgTitle.Substring(0, 48) : fgTitle, nx0, nx1, ny0, ny1);
+              }
+            }
+          }
+          if (cropRect.IsEmpty && sw > 1366 && relX >= 0 && relX < sw && relY >= 0 && relY < sh) {
+            int cw = Math.Min(840, sw);
+            int ch = Math.Min(480, sh);
+            int cx0 = Math.Max(0, Math.Min(sw - cw, relX - cw / 2));
+            int cy0 = Math.Max(0, Math.Min(sh - ch, relY - ch / 2));
+            cropRect = new Rectangle(cx0, cy0, cw, ch);
+            focusCropLabel = string.Format("Vùng nét gốc 1:1 quanh trỏ chuột [x:{0}..{1}, y:{2}..{3}]",
+              (cx0 * 1000) / sw, ((cx0 + cw) * 1000) / sw, (cy0 * 1000) / sh, ((cy0 + ch) * 1000) / sh);
+          }
+          if (!cropRect.IsEmpty && cropRect.Width >= 120 && cropRect.Height >= 100) {
+            int outCw = cropRect.Width > 920 ? 920 : cropRect.Width;
+            int outCh = Math.Max(100, (int)Math.Round((double)cropRect.Height * (double)outCw / (double)cropRect.Width));
+            using (Bitmap cropBmp = new Bitmap(outCw, outCh, PixelFormat.Format24bppRgb)) {
+              using (Graphics gCrop = Graphics.FromImage(cropBmp)) {
+                gCrop.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                gCrop.DrawImage(full, new Rectangle(0, 0, outCw, outCh), cropRect, GraphicsUnit.Pixel);
+              }
+              focusCropUrl = EncodeBitmapToJpegDataUrl(cropBmp, 76);
+            }
+          }
+        } catch {}
+      }
+
       using (Bitmap scaled = new Bitmap(dstW, dstH, PixelFormat.Format24bppRgb)) {
         using (Graphics gScaled = Graphics.FromImage(scaled)) {
           gScaled.InterpolationMode = InterpolationMode.Bilinear;
           gScaled.CompositingQuality = CompositingQuality.HighSpeed;
           gScaled.PixelOffsetMode = PixelOffsetMode.HighSpeed;
           gScaled.DrawImage(full, 0, 0, dstW, dstH);
-        }
-        int idx = 0;
-        for (int gy = 0; gy < 8; gy++) {
-          int py = Math.Min(dstH - 1, (gy * dstH + dstH / 2) / 8);
-          for (int gx = 0; gx < 8; gx++) {
-            int px = Math.Min(dstW - 1, (gx * dstW + dstW / 2) / 8);
-            Color c = scaled.GetPixel(px, py);
-            sig[idx++] = (byte)((c.R * 3 + c.G * 4 + c.B) >> 3);
-          }
-        }
-        using (MemoryStream ms = new MemoryStream(80 * 1024)) {
-          ImageCodecInfo codec = GetJpegCodec();
-          if (codec != null) {
-            using (EncoderParameters ep = new EncoderParameters(1)) {
-              ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, jpegQuality);
-              scaled.Save(ms, codec, ep);
+
+          // Sample 16x16 luminance signature BEFORE drawing Set-of-Mark badges so settle diffs reflect real UI pixels!
+          int idx = 0;
+          for (int gy = 0; gy < 16; gy++) {
+            int py = Math.Min(dstH - 1, (gy * dstH + dstH / 2) / 16);
+            for (int gx = 0; gx < 16; gx++) {
+              int px = Math.Min(dstW - 1, (gx * dstW + dstW / 2) / 16);
+              Color c = scaled.GetPixel(px, py);
+              sig[idx++] = (byte)((c.R * 3 + c.G * 4 + c.B) >> 3);
             }
-          } else {
-            scaled.Save(ms, ImageFormat.Jpeg);
           }
-          dataUrl = "data:image/jpeg;base64," + Convert.ToBase64String(ms.ToArray());
+
+          if (copiedOk && uiMarks != null && uiMarks.Length > 0) {
+            gScaled.SmoothingMode = SmoothingMode.AntiAlias;
+            using (Font tagFont = new Font("Segoe UI", 8.0f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (SolidBrush bgBrush = new SolidBrush(Color.FromArgb(235, 250, 204, 21)))
+            using (SolidBrush fgBrush = new SolidBrush(Color.FromArgb(15, 23, 42)))
+            using (Pen borderPen = new Pen(Color.FromArgb(15, 23, 42), 1.2f)) {
+              for (int m = 0; m < uiMarks.Length; m++) {
+                SkydiveUiMark mk = uiMarks[m];
+                int mx = (mk.NormX * dstW) / 1000;
+                int my = (mk.NormY * dstH) / 1000;
+                string lbl = mk.Id.ToString();
+                int bw = lbl.Length >= 2 ? 19 : 14;
+                int bh = 13;
+                int bx = Math.Max(1, Math.Min(dstW - bw - 2, mx - bw / 2));
+                int by = Math.Max(1, Math.Min(dstH - bh - 2, my - bh - 3));
+                Rectangle tagRect = new Rectangle(bx, by, bw, bh);
+                gScaled.FillRectangle(bgBrush, tagRect);
+                gScaled.DrawRectangle(borderPen, tagRect);
+                gScaled.DrawString(lbl, tagFont, fgBrush, bx + 2, by + 1);
+              }
+            }
+          }
         }
+        dataUrl = EncodeBitmapToJpegDataUrl(scaled, jpegQuality);
       }
     }
 
     SkydiveScreenFrame snap = new SkydiveScreenFrame();
     snap.DataUrl = dataUrl;
+    snap.FocusCropDataUrl = focusCropUrl;
+    snap.FocusCropLabel = focusCropLabel;
     snap.LumaSig = sig;
+    snap.MonitorIndex = monIdx;
+    snap.MonitorLeft = bounds.Left;
+    snap.MonitorTop = bounds.Top;
     snap.ScreenWidth = sw;
     snap.ScreenHeight = sh;
     snap.CursorX = Math.Max(0, Math.Min(sw, relX));
     snap.CursorY = Math.Max(0, Math.Min(sh, relY));
+    snap.ActiveWindowTitle = fgTitle;
+    snap.UiMarks = uiMarks;
     snap.CaptureOk = copiedOk;
     snap.CapturedUtc = DateTime.UtcNow;
     return snap;
   }
 
   public static int ComputeFrameDiff(byte[] a, byte[] b) {
-    if (a == null || b == null || a.Length != 64 || b.Length != 64) return 999;
+    if (a == null || b == null || a.Length == 0 || a.Length != b.Length) return 999;
     int sum = 0;
-    for (int i = 0; i < 64; i++) {
+    for (int i = 0; i < a.Length; i++) {
       int d = (int)a[i] - (int)b[i];
       sum += d < 0 ? -d : d;
     }
-    return sum / 64;
+    return sum / a.Length;
   }
 
   private static Point NormToScreenPoint(double nx, double ny) {
-    Rectangle bounds = Screen.PrimaryScreen.Bounds;
     double cx = Math.Max(0.0, Math.Min(1000.0, nx));
     double cy = Math.Max(0.0, Math.Min(1000.0, ny));
-    int px = bounds.Left + (int)Math.Round((cx / 1000.0) * (double)Math.Max(1, bounds.Width - 1));
-    int py = bounds.Top + (int)Math.Round((cy / 1000.0) * (double)Math.Max(1, bounds.Height - 1));
+    int mw = Math.Max(320, _activeMonWidth);
+    int mh = Math.Max(240, _activeMonHeight);
+    int px = _activeMonLeft + (int)Math.Round((cx / 1000.0) * (double)Math.Max(1, mw - 1));
+    int py = _activeMonTop + (int)Math.Round((cy / 1000.0) * (double)Math.Max(1, mh - 1));
     return new Point(px, py);
   }
 
@@ -605,7 +1014,7 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
     SetCursorPos(pt.X, pt.Y);
   }
 
-  public static void ClickCursorNorm(double nx, double ny, string button, int clicks) {
+  public static void ClickScreenPixel(int screenX, int screenY, string button, int clicks) {
     const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
     const uint MOUSEEVENTF_LEFTUP = 0x0004;
     const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
@@ -614,8 +1023,7 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
     const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
 
     ReleaseStuckModifiers();
-    Point pt = NormToScreenPoint(nx, ny);
-    SetCursorPos(pt.X, pt.Y);
+    SetCursorPos(screenX, screenY);
     System.Threading.Thread.Sleep(18);
 
     string btn = (button ?? "left").Trim().ToLowerInvariant();
@@ -635,6 +1043,11 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
       System.Threading.Thread.Sleep(24);
       mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
     }
+  }
+
+  public static void ClickCursorNorm(double nx, double ny, string button, int clicks) {
+    Point pt = NormToScreenPoint(nx, ny);
+    ClickScreenPixel(pt.X, pt.Y, button, clicks);
   }
 
   public static void DragCursorNorm(double fx, double fy, double tx, double ty) {
@@ -693,7 +1106,7 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
       EnumWindows(delegate(IntPtr hWnd, IntPtr lParam) {
         if (!IsWindowVisible(hWnd)) return true;
         if (GetWindowTextLengthW(hWnd) <= 0) return true;
-        System.Text.StringBuilder sb = new System.Text.StringBuilder(128);
+        StringBuilder sb = new StringBuilder(128);
         GetClassNameW(hWnd, sb, 128);
         string cls = sb.ToString();
         if (cls != "Chrome_WidgetWin_1" && cls != "MozillaWindowClass") return true;
@@ -750,7 +1163,7 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
   public static bool OpenTargetForeground(string rawTarget) {
     if (string.IsNullOrWhiteSpace(rawTarget)) return false;
     string t = rawTarget.Trim();
-    if (!t.Contains("://") && !t.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+    if (!t.Contains("://") && !t.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !t.EndsWith(":", StringComparison.OrdinalIgnoreCase) &&
         (t.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ||
          t.Contains(".com") || t.Contains(".vn") || t.Contains(".org") || t.Contains(".net") || t.Contains(".io") || t.Contains(".ai"))) {
       t = "https://" + t;
@@ -843,6 +1256,14 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
       case "pageup": case "pgup": extended = true; return 0x21;
       case "pagedown": case "pgdn": extended = true; return 0x22;
       case "win": case "lwin": case "windows": extended = true; return 0x5B;
+      case "printscreen": case "prtsc": extended = true; return 0x2C;
+      case "volume_mute": case "volumemute": case "mute": extended = true; return 0xAD;
+      case "volume_down": case "volumedown": extended = true; return 0xAE;
+      case "volume_up": case "volumeup": extended = true; return 0xAF;
+      case "media_next": case "medianext": extended = true; return 0xB0;
+      case "media_prev": case "mediaprev": extended = true; return 0xB1;
+      case "media_stop": case "mediastop": extended = true; return 0xB2;
+      case "media_play_pause": case "mediaplaypause": case "playpause": extended = true; return 0xB3;
       case "f1": return 0x70;
       case "f2": return 0x71;
       case "f3": return 0x72;
@@ -928,14 +1349,28 @@ public sealed class SkydiveNative : NativeWindow, IDisposable {
 
 public sealed class SkydiveHttpJob {
   public volatile bool Completed;
+  public volatile bool Aborted;
   public int StatusCode;
   public byte[] ResponseBytes;
   public string ErrorMessage;
   public string JobKind;
   public object Tag;
   public DateTime StartedUtc;
+  public readonly ConcurrentQueue<string> StreamLines = new ConcurrentQueue<string>();
 
-  public static SkydiveHttpJob StartPost(string jobKind, string url, string token, string origin, string contentType, string voiceMode, byte[] body, int timeoutMs, object tag) {
+  public static SkydiveHttpJob StartPost(
+    string jobKind,
+    string url,
+    string token,
+    string origin,
+    string contentType,
+    string voiceMode,
+    byte[] body,
+    int timeoutMs,
+    object tag,
+    string[] extraHeaders,
+    bool streamNdjson
+  ) {
     SkydiveHttpJob job = new SkydiveHttpJob();
     job.JobKind = jobKind ?? "";
     job.Tag = tag;
@@ -948,21 +1383,45 @@ public sealed class SkydiveHttpJob {
         req.ReadWriteTimeout = timeoutMs;
         req.Proxy = null;
         req.KeepAlive = true;
+        if (streamNdjson) req.Accept = "application/x-ndjson";
         if (!string.IsNullOrEmpty(contentType)) req.ContentType = contentType;
         if (!string.IsNullOrEmpty(token)) req.Headers["X-Skydive-Token"] = token;
         if (!string.IsNullOrEmpty(origin)) req.Headers["Origin"] = origin;
         if (!string.IsNullOrEmpty(voiceMode)) req.Headers["X-Voice-Mode"] = voiceMode;
+        if (extraHeaders != null) {
+          for (int i = 0; i + 1 < extraHeaders.Length; i += 2) {
+            if (!string.IsNullOrEmpty(extraHeaders[i]) && !string.IsNullOrEmpty(extraHeaders[i + 1])) {
+              req.Headers[extraHeaders[i]] = extraHeaders[i + 1];
+            }
+          }
+        }
         byte[] payload = body ?? new byte[0];
         req.ContentLength = payload.Length;
         using (Stream reqStream = req.GetRequestStream()) {
           if (payload.Length > 0) reqStream.Write(payload, 0, payload.Length);
         }
         using (System.Net.HttpWebResponse resp = (System.Net.HttpWebResponse)req.GetResponse())
-        using (Stream respStream = resp.GetResponseStream())
-        using (MemoryStream ms = new MemoryStream()) {
-          if (respStream != null) respStream.CopyTo(ms);
+        using (Stream respStream = resp.GetResponseStream()) {
           job.StatusCode = (int)resp.StatusCode;
-          job.ResponseBytes = ms.ToArray();
+          if (streamNdjson && respStream != null) {
+            using (StreamReader sr = new StreamReader(respStream, Encoding.UTF8)) {
+              StringBuilder all = new StringBuilder();
+              string line;
+              while (!job.Aborted && (line = sr.ReadLine()) != null) {
+                string trimmed = line.Trim();
+                if (trimmed.Length > 0) {
+                  job.StreamLines.Enqueue(trimmed);
+                  all.AppendLine(trimmed);
+                }
+              }
+              job.ResponseBytes = Encoding.UTF8.GetBytes(all.ToString());
+            }
+          } else {
+            using (MemoryStream ms = new MemoryStream()) {
+              if (respStream != null) respStream.CopyTo(ms);
+              job.ResponseBytes = ms.ToArray();
+            }
+          }
         }
       } catch (System.Net.WebException wex) {
         try {
@@ -1232,13 +1691,15 @@ $script:agentLiveOpen       = $false
 $script:agentStepBusy       = $false
 $script:agentAbortRequested = $false
 $script:pendingHttpJob      = $null
+$script:speculativeHttpJob  = $null
 $script:screenRing          = New-Object System.Collections.Generic.List[object]
 $script:agentHistory        = New-Object System.Collections.Generic.List[string]
-$script:nextStepTimer       = $null
+$script:agentSubgoals       = @()
+$script:settleTimer         = $null
 
 $script:voicePill = New-Object SkydiveHudPill
 $script:voicePill.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#10211C')
-$script:voicePill.Size = New-Object System.Drawing.Size(560, 44)
+$script:voicePill.Size = New-Object System.Drawing.Size(580, 44)
 
 $script:pillDot = New-Object System.Windows.Forms.Panel
 $script:pillDot.Size = New-Object System.Drawing.Size(10, 10)
@@ -1247,13 +1708,13 @@ $script:pillDot.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#10B981'
 
 $script:pillTitle = New-Object System.Windows.Forms.Label
 $script:pillTitle.Location = New-Object System.Drawing.Point(33, 12)
-$script:pillTitle.Size = New-Object System.Drawing.Size(412, 20)
+$script:pillTitle.Size = New-Object System.Drawing.Size(432, 20)
 $script:pillTitle.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#F2F4EF')
-$script:pillTitle.Font = New-Object System.Drawing.Font('Segoe UI', 9.25, [System.Drawing.FontStyle]::Bold)
+$script:pillTitle.Font = New-Object System.Drawing.Font('Segoe UI', 9.0, [System.Drawing.FontStyle]::Bold)
 $script:pillTitle.Text = 'Skydive Desktop Agent'
 
 $script:pillRunNow = New-Object System.Windows.Forms.Label
-$script:pillRunNow.Location = New-Object System.Drawing.Point(450, 9)
+$script:pillRunNow.Location = New-Object System.Drawing.Point(470, 9)
 $script:pillRunNow.Size = New-Object System.Drawing.Size(48, 26)
 $script:pillRunNow.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
 $script:pillRunNow.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#FEF3C7')
@@ -1264,7 +1725,7 @@ $script:pillRunNow.Text = 'Chạy'
 $script:pillRunNow.Visible = $false
 
 $script:pillClose = New-Object System.Windows.Forms.Label
-$script:pillClose.Location = New-Object System.Drawing.Point(503, 9)
+$script:pillClose.Location = New-Object System.Drawing.Point(523, 9)
 $script:pillClose.Size = New-Object System.Drawing.Size(48, 26)
 $script:pillClose.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
 $script:pillClose.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#A7F3D0')
@@ -1275,9 +1736,9 @@ $script:pillClose.Text = 'Đóng'
 
 $script:pillBody = New-Object System.Windows.Forms.Label
 $script:pillBody.Location = New-Object System.Drawing.Point(15, 42)
-$script:pillBody.Size = New-Object System.Drawing.Size(530, 118)
+$script:pillBody.Size = New-Object System.Drawing.Size(550, 122)
 $script:pillBody.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#E2E8F0')
-$script:pillBody.Font = New-Object System.Drawing.Font('Segoe UI', 9.0, [System.Drawing.FontStyle]::Regular)
+$script:pillBody.Font = New-Object System.Drawing.Font('Segoe UI', 8.9, [System.Drawing.FontStyle]::Regular)
 $script:pillBody.Visible = $false
 
 $script:voicePill.Controls.AddRange(@($script:pillDot, $script:pillTitle, $script:pillRunNow, $script:pillClose, $script:pillBody))
@@ -1305,7 +1766,8 @@ $script:screenStreamTimer.Add_Tick({
     return
   }
   try {
-    $snap = [SkydiveNative]::CaptureScreenSnapshot(1280, 68)
+    # Background ring buffer captures lightweight 720p frames without UIA scan overhead
+    $snap = [SkydiveNative]::CaptureScreenSnapshotEx(1280, 68, $false, $false)
     if ($snap -and $snap.CaptureOk -and $snap.DataUrl) {
       $script:screenRing.Add($snap)
       while ($script:screenRing.Count -gt 6) {
@@ -1315,16 +1777,16 @@ $script:screenStreamTimer.Add_Tick({
   } catch {}
 })
 
-function Get-RollingAgentFrames([switch]$ForceFresh) {
+function Get-RollingAgentFrames([switch]$ForceFresh, [switch]$IncludeUiaAndCrop) {
   $latest = $null
-  if (-not $ForceFresh -and $script:screenRing.Count -gt 0) {
+  if (-not $ForceFresh -and -not $IncludeUiaAndCrop -and $script:screenRing.Count -gt 0) {
     $cand = $script:screenRing[$script:screenRing.Count - 1]
     if (([DateTime]::UtcNow - $cand.CapturedUtc).TotalMilliseconds -le 180) {
       $latest = $cand
     }
   }
   if (-not $latest) {
-    $fresh = [SkydiveNative]::CaptureScreenSnapshot(1280, 68)
+    $fresh = [SkydiveNative]::CaptureScreenSnapshotEx(1280, 70, [bool]$IncludeUiaAndCrop, [bool]$IncludeUiaAndCrop)
     if ($fresh -and $fresh.CaptureOk) {
       $latest = $fresh
       if ($script:agentLiveOpen) {
@@ -1343,7 +1805,7 @@ function Get-RollingAgentFrames([switch]$ForceFresh) {
     $older = $script:screenRing[$olderIdx]
     if ($older -and $older -ne $latest) {
       $diff = [SkydiveNative]::ComputeFrameDiff($older.LumaSig, $latest.LumaSig)
-      if ($diff -ge 7) {
+      if ($diff -ge 6) {
         $framesOut += [string]$older.DataUrl
       }
     }
@@ -1362,22 +1824,22 @@ function Show-VoicePill([string]$Headline, [string]$DotHex = '#10B981', [string]
   $showRunBtn = ($script:agentLiveOpen -and $script:voiceNative.IsRecording -and -not $script:agentStepBusy)
   $script:pillRunNow.Visible = $showRunBtn
   $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-  $pillW = 560
-  $titleW = if ($showRunBtn) { 410 } else { 462 }
+  $pillW = 580
+  $titleW = if ($showRunBtn) { 430 } else { 482 }
   if ($DetailBody -and $DetailBody.Length -gt 0) {
-    $script:voicePill.Size = New-Object System.Drawing.Size($pillW, 174)
+    $script:voicePill.Size = New-Object System.Drawing.Size($pillW, 176)
     $script:pillTitle.Size = New-Object System.Drawing.Size($titleW, 20)
-    $script:pillRunNow.Location = New-Object System.Drawing.Point(449, 9)
-    $script:pillClose.Location = New-Object System.Drawing.Point(502, 9)
+    $script:pillRunNow.Location = New-Object System.Drawing.Point(469, 9)
+    $script:pillClose.Location = New-Object System.Drawing.Point(522, 9)
     $script:pillClose.Text = if ($script:agentStepBusy) { 'Dừng' } elseif ($script:agentLiveOpen) { 'Tắt' } else { 'Đóng' }
-    $script:pillBody.Size = New-Object System.Drawing.Size(530, 120)
+    $script:pillBody.Size = New-Object System.Drawing.Size(550, 122)
     $script:pillBody.Text = $DetailBody
     $script:pillBody.Visible = $true
   } else {
     $script:voicePill.Size = New-Object System.Drawing.Size($pillW, 44)
     $script:pillTitle.Size = New-Object System.Drawing.Size($titleW, 20)
-    $script:pillRunNow.Location = New-Object System.Drawing.Point(449, 9)
-    $script:pillClose.Location = New-Object System.Drawing.Point(502, 9)
+    $script:pillRunNow.Location = New-Object System.Drawing.Point(469, 9)
+    $script:pillClose.Location = New-Object System.Drawing.Point(522, 9)
     $script:pillClose.Text = if ($script:agentStepBusy) { 'Dừng' } elseif ($script:agentLiveOpen) { 'Tắt' } elseif ($script:voiceNative.IsRecording) { 'Xong' } else { 'Đóng' }
     $script:pillBody.Visible = $false
   }
@@ -1392,11 +1854,130 @@ function Show-VoicePill([string]$Headline, [string]$DotHex = '#10B981', [string]
   }
 }
 
+function Stop-SettleTimer {
+  if ($script:settleTimer) {
+    try { $script:settleTimer.Stop(); $script:settleTimer.Dispose() } catch {}
+    $script:settleTimer = $null
+  }
+}
+
+# B4 + B5: Adaptive Screen-Settle Gate + Post-Action Focus/Diff Verification before next multi-step!
+function Start-AdaptiveSettleAndNextStep([string]$Goal, [int]$CompletedStep, $PreSnap, [string]$ExecSummary, [bool]$HadOpenAction, [bool]$HadTypeAction) {
+  Stop-SettleTimer
+  $minWaitMs = if ($HadOpenAction) { 620 } else { 260 }
+  $maxWaitMs = if ($HadOpenAction) { 3400 } else { 2200 }
+
+  $stTimer = New-Object System.Windows.Forms.Timer
+  $stTimer.Interval = 140
+  $stTimer.Tag = @{
+    Goal          = $Goal
+    CompletedStep = $CompletedStep
+    NextStep      = ($CompletedStep + 1)
+    PreSig        = $(if ($PreSnap) { $PreSnap.LumaSig } else { $null })
+    PreTitle      = $(if ($PreSnap) { [string]$PreSnap.ActiveWindowTitle } else { '' })
+    PrevTickSig   = $(if ($PreSnap) { $PreSnap.LumaSig } else { $null })
+    StableTicks   = 0
+    ChangedOnce   = $false
+    StartedUtc    = [DateTime]::UtcNow
+    MinWaitMs     = $minWaitMs
+    MaxWaitMs     = $maxWaitMs
+    ExecSummary   = $ExecSummary
+    HadOpen       = $HadOpenAction
+    HadType       = $HadTypeAction
+  }
+
+  $stTimer.Add_Tick({
+    param($ts, $te)
+    if ($script:agentAbortRequested -or -not $script:agentLiveOpen) {
+      Stop-SettleTimer
+      if ($script:agentLiveOpen) { Start-LiveAgentListening 'Đã dừng thao tác hiện tại - Sẵn sàng nghe lệnh mới.' }
+      return
+    }
+    $ctx = $ts.Tag
+    $elapsed = ([DateTime]::UtcNow - $ctx.StartedUtc).TotalMilliseconds
+    $probe = [SkydiveNative]::CaptureScreenSnapshotEx(960, 55, $false, $false)
+    $diffFromPre = 0
+    $diffFromPrev = 0
+    if ($probe -and $probe.CaptureOk) {
+      if ($ctx.PreSig) { $diffFromPre = [SkydiveNative]::ComputeFrameDiff($ctx.PreSig, $probe.LumaSig) }
+      if ($ctx.PrevTickSig) { $diffFromPrev = [SkydiveNative]::ComputeFrameDiff($ctx.PrevTickSig, $probe.LumaSig) }
+      $ctx.PrevTickSig = $probe.LumaSig
+      if ($diffFromPre -ge 3 -or ($probe.ActiveWindowTitle -ne $ctx.PreTitle)) {
+        $ctx.ChangedOnce = $true
+      }
+      if ($diffFromPrev -le 2) {
+        $ctx.StableTicks = [int]$ctx.StableTicks + 1
+      } else {
+        $ctx.StableTicks = 0
+      }
+    }
+
+    $readyToAdvance = $false
+    if ($elapsed -ge $ctx.MaxWaitMs) {
+      $readyToAdvance = $true
+    } elseif ($elapsed -ge $ctx.MinWaitMs) {
+      if ($ctx.HadOpen) {
+        if ($ctx.ChangedOnce -and $ctx.StableTicks -ge 2) { $readyToAdvance = $true }
+      } else {
+        if ($ctx.StableTicks -ge 2) { $readyToAdvance = $true }
+      }
+    }
+
+    if (-not $readyToAdvance) {
+      $waitSec = [Math]::Round($elapsed / 1000.0, 1).ToString('0.0')
+      $script:pillTitle.Text = "Chờ giao diện ổn định trước Bước $($ctx.NextStep) (${waitSec}s)..."
+      return
+    }
+
+    Stop-SettleTimer
+    $focusDiag = [SkydiveNative]::GetInputFocusDiagnostics()
+    $winNow = if ($focusDiag.WindowTitle) { $focusDiag.WindowTitle } else { '' }
+    $winShort = if ($winNow.Length -gt 52) { $winNow.Substring(0, 52) + '...' } else { $winNow }
+    $verifyMsg = ''
+    if (-not $ctx.ChangedOnce -and $diffFromPre -eq 0 -and -not $ctx.HadType) {
+      $verifyMsg = "CẢNH BÁO sau B$($ctx.CompletedStep) ($($ctx.ExecSummary)): Giao diện CHƯA thay đổi (diff=0), focus=$($focusDiag.FocusRole), cửa sổ='$winShort' -> thao tác trước có thể bấm trượt hoặc chưa kích hoạt nút, hãy ưu tiên chọn [#ID] khác hoặc chỉnh tọa độ."
+    } else {
+      $caretStr = if ($focusDiag.HasCaret) { 'có con trỏ nhập' } else { 'không có caret' }
+      $verifyMsg = "Sau B$($ctx.CompletedStep) ($($ctx.ExecSummary)): Giao diện đã cập nhật (diff=$diffFromPre, focus=$($focusDiag.FocusRole), $caretStr, cửa sổ='$winShort')."
+    }
+
+    Invoke-LiveAgentStep -Goal ([string]$ctx.Goal) -Step ([int]$ctx.NextStep) -VerificationNote $verifyMsg
+  })
+
+  $script:settleTimer = $stTimer
+  $stTimer.Start()
+}
+
+function Drain-StreamingAgentJobLines($Job) {
+  $tag = $Job.Tag
+  $line = $null
+  while ($Job.StreamLines.TryDequeue([ref]$line)) {
+    if (-not $line) { continue }
+    try {
+      $ev = $line | ConvertFrom-Json
+      if (-not $ev) { continue }
+      if ($ev.type -eq 'early_action' -and $ev.action -and -not $script:agentAbortRequested -and $script:agentLiveOpen) {
+        Show-VoicePill "Thực thi sớm trên Stream (Bước $($tag.Step))..." '#10B981' "Đã nghe: `"$($tag.Goal)`"" 0
+        [System.Windows.Forms.Application]::DoEvents()
+        $sum = Invoke-Win32AgentActions @($ev.action) $tag.UiMarkMap
+        $tag.EarlyCount = [int]$tag.EarlyCount + 1
+        if ($sum) {
+          $tag.EarlySummaries.Add($sum)
+          if ($ev.action.kind -eq 'open') { $tag.HadOpen = $true }
+          if ($ev.action.kind -eq 'type' -or $ev.action.kind -eq 'type_enter') { $tag.HadType = $true }
+        }
+      } elseif ($ev.type -eq 'plan_done' -or $ev.type -eq 'plan_error') {
+        $tag.FinalEvent = $ev
+      }
+    } catch {}
+  }
+}
+
 function Complete-PendingHttpJob($Job) {
   $kind = [string]$Job.JobKind
   $tag = $Job.Tag
 
-  if ($kind -eq 'transcribe_agent') {
+  if ($kind -eq 'transcribe_agent' -or $kind -eq 'transcribe_agent_spec') {
     if ($script:agentAbortRequested -or -not $script:agentLiveOpen) {
       if ($script:agentLiveOpen) { Start-LiveAgentListening '' }
       return
@@ -1423,7 +2004,10 @@ function Complete-PendingHttpJob($Job) {
         return
       }
       $script:agentHistory.Clear()
-      Invoke-LiveAgentStep -Goal $txt -Step 1 -InitialFramePack $tag.FramePack
+      $script:agentSubgoals = @()
+      $fromSpec = ($kind -eq 'transcribe_agent_spec')
+      $audSec = if ($tag -and $tag.AudioSec) { [double]$tag.AudioSec } elseif ($res.audioSec) { [double]$res.audioSec } else { 0.0 }
+      Invoke-LiveAgentStep -Goal $txt -Step 1 -InitialFramePack $tag.FramePack -FromSpeculative:$fromSpec -AudioSec $audSec
     } catch {
       Start-LiveAgentListening 'Không đọc được văn bản giọng nói - Đang tiếp tục nghe...'
     }
@@ -1431,11 +2015,12 @@ function Complete-PendingHttpJob($Job) {
   }
 
   if ($kind -eq 'agent_step') {
+    Drain-StreamingAgentJobLines $Job
     if ($script:agentAbortRequested -or -not $script:agentLiveOpen) {
       if ($script:agentLiveOpen) { Start-LiveAgentListening 'Đã dừng thao tác hiện tại - Sẵn sàng nghe lệnh mới.' }
       return
     }
-    if ($Job.StatusCode -ne 200 -or -not $Job.ResponseBytes -or $Job.ResponseBytes.Length -eq 0) {
+    if ($Job.StatusCode -ne 200) {
       $script:cachedToken = $null
       $errDetail = 'Lỗi kết nối Skydive Agent - Đã mở lại Mic chờ lệnh mới.'
       if ($Job.ResponseBytes -and $Job.ResponseBytes.Length -gt 0) {
@@ -1448,25 +2033,49 @@ function Complete-PendingHttpJob($Job) {
       return
     }
     try {
-      $rawResp = [System.Text.Encoding]::UTF8.GetString($Job.ResponseBytes)
-      $plan = $rawResp | ConvertFrom-Json
+      $plan = $tag.FinalEvent
+      if (-not $plan -and $Job.ResponseBytes -and $Job.ResponseBytes.Length -gt 0) {
+        $rawResp = ([System.Text.Encoding]::UTF8.GetString($Job.ResponseBytes)).Trim()
+        $lastLine = ($rawResp -split '\r?\n' | Where-Object { $_.Trim().Length -gt 0 } | Select-Object -Last 1)
+        if ($lastLine) { $plan = $lastLine | ConvertFrom-Json }
+      }
       if (-not $plan -or -not $plan.ok) {
         $errTxt = if ($plan -and $plan.error) { [string]$plan.error } else { 'Không phân tích được màn hình.' }
         Start-LiveAgentListening $errTxt
         return
       }
+
       $curGoal = [string]$tag.Goal
       $curStep = [int]$tag.Step
       $replyTxt = if ($plan.reply) { ([string]$plan.reply).Trim() } else { '' }
+      if ($plan.subgoals) { $script:agentSubgoals = @($plan.subgoals) }
       $acts = if ($plan.actions) { @($plan.actions) } else { @() }
+      $alreadyRan = [int]$tag.EarlyCount
 
-      if ($acts.Count -gt 0) {
+      $remActs = @()
+      if ($acts.Count -gt $alreadyRan) {
+        for ($idx = $alreadyRan; $idx -lt $acts.Count; $idx++) {
+          $remActs += $acts[$idx]
+        }
+      }
+
+      $allExecParts = New-Object System.Collections.Generic.List[string]
+      foreach ($es in $tag.EarlySummaries) { $allExecParts.Add($es) }
+
+      if ($remActs.Count -gt 0) {
         Show-VoicePill "Đang thao tác trên máy (Bước $curStep)..." '#10B981' $(if ($replyTxt) { $replyTxt } else { "Đã nghe: $curGoal" }) 0
         [System.Windows.Forms.Application]::DoEvents()
-        $execSum = Invoke-Win32AgentActions $acts
-        if ($execSum) {
-          $script:agentHistory.Add("B${curStep}: $execSum")
+        foreach ($ra in $remActs) {
+          if ($ra.kind -eq 'open') { $tag.HadOpen = $true }
+          if ($ra.kind -eq 'type' -or $ra.kind -eq 'type_enter') { $tag.HadType = $true }
         }
+        $remSum = Invoke-Win32AgentActions $remActs $tag.UiMarkMap
+        if ($remSum) { $allExecParts.Add($remSum) }
+      }
+
+      $combinedSum = ($allExecParts -join ', ')
+      if ($combinedSum) {
+        $script:agentHistory.Add("B${curStep}: $combinedSum")
       }
 
       if ($script:agentAbortRequested -or -not $script:agentLiveOpen) {
@@ -1474,27 +2083,12 @@ function Complete-PendingHttpJob($Job) {
         return
       }
 
-      $isDone = ($plan.done -eq $true) -or ($acts.Count -eq 0) -or ($curStep -ge 3)
+      $isDone = ($plan.done -eq $true) -or ($acts.Count -eq 0) -or ($curStep -ge 6)
       if (-not $isDone) {
-        if ($script:nextStepTimer) {
-          try { $script:nextStepTimer.Stop(); $script:nextStepTimer.Dispose() } catch {}
-        }
-        $nt = New-Object System.Windows.Forms.Timer
-        $nt.Interval = 320
-        $nt.Tag = @{ Goal = $curGoal; NextStep = ($curStep + 1) }
-        $nt.Add_Tick({
-          param($ts, $te)
-          $info = $ts.Tag
-          $ts.Stop()
-          $ts.Dispose()
-          $script:nextStepTimer = $null
-          Invoke-LiveAgentStep -Goal ([string]$info.Goal) -Step ([int]$info.NextStep)
-        })
-        $script:nextStepTimer = $nt
-        $nt.Start()
+        Start-AdaptiveSettleAndNextStep -Goal $curGoal -CompletedStep $curStep -PreSnap $tag.PreSnap -ExecSummary $combinedSum -HadOpenAction ([bool]$tag.HadOpen) -HadTypeAction ([bool]$tag.HadType)
       } else {
         Update-TrayState
-        $script:voiceNative.CooldownMs = 550
+        $script:voiceNative.CooldownMs = 500
         $finalNote = if ($replyTxt) { "Đã nghe: `"$curGoal`"`r`n$replyTxt" } else { "Đã thực hiện xong: $curGoal" }
         try { if ($replyTxt) { [System.Windows.Forms.Clipboard]::SetText($replyTxt) } } catch {}
         Start-LiveAgentListening $finalNote
@@ -1561,22 +2155,26 @@ function Complete-PendingHttpJob($Job) {
 }
 
 $script:recClockTimer = New-Object System.Windows.Forms.Timer
-$script:recClockTimer.Interval = 80
+$script:recClockTimer.Interval = 75
 $script:recClockTimer.Add_Tick({
   if ($null -ne $script:pendingHttpJob) {
     $job = $script:pendingHttpJob
+    if ($job.JobKind -eq 'agent_step' -and -not $job.Completed) {
+      Drain-StreamingAgentJobLines $job
+    }
     if ($job.Completed) {
       $script:pendingHttpJob = $null
       Complete-PendingHttpJob $job
       return
     }
     $elSec = [Math]::Round(([DateTime]::UtcNow - $job.StartedUtc).TotalSeconds, 1).ToString('0.0')
-    if ($job.JobKind -eq 'transcribe_agent') {
-      $script:pillTitle.Text = "Đang nhận diện giọng nói (${elSec}s)..."
+    if ($job.JobKind -eq 'transcribe_agent' -or $job.JobKind -eq 'transcribe_agent_spec') {
+      $specLabel = if ($job.JobKind -eq 'transcribe_agent_spec') { 'Gối đầu nhanh' } else { 'Nhận diện giọng' }
+      $script:pillTitle.Text = "$specLabel (${elSec}s)..."
     } elseif ($job.JobKind -eq 'agent_step') {
       $stNum = if ($job.Tag -and $job.Tag.Step) { [int]$job.Tag.Step } else { 1 }
-      $fcNum = if ($job.Tag -and $job.Tag.FrameCount) { [int]$job.Tag.FrameCount } else { 1 }
-      $script:pillTitle.Text = "Bước $stNum ($fcNum khung 720p) | Đang phân tích màn hình (${elSec}s)..."
+      $mkCnt = if ($job.Tag -and $null -ne $job.Tag.MarkCount) { [int]$job.Tag.MarkCount } else { 0 }
+      $script:pillTitle.Text = "Bước $stNum ($mkCnt nút UIA) | Đang phân tích màn hình (${elSec}s)..."
     } elseif ($job.JobKind -eq 'transcribe_classic') {
       $script:pillTitle.Text = "Đang xử lý giọng nói (${elSec}s)..."
     }
@@ -1586,22 +2184,48 @@ $script:recClockTimer.Add_Tick({
   if ($script:agentLiveOpen) {
     if ($script:agentStepBusy) { return }
     if (-not $script:voiceNative.IsRecording) { return }
+
+    # Invalidate speculative pre-transcription if user resumed speaking after pause
+    if ($null -ne $script:speculativeHttpJob) {
+      $snapSpoken = [int]$script:speculativeHttpJob.Tag.SpokenMs
+      if ($script:voiceNative.SpokenMs -gt ($snapSpoken + 90)) {
+        $script:speculativeHttpJob.Aborted = $true
+        $script:speculativeHttpJob = $null
+      }
+    }
+
+    # Phase 1: Launch background speculative early-STT at 480ms pause while mic stays open!
+    if ($script:voiceNative.ConsumeSpeculativeReady()) {
+      $tok = Get-ControlToken
+      $specWav = $script:voiceNative.SnapshotCurrentWav()
+      if ($tok -and $specWav -and $specWav.Length -ge 1600) {
+        $winB64 = [SkydiveNative]::GetOpenWindowsVocabularyB64()
+        $audSec = [Math]::Round([Math]::Max(0.4, ($specWav.Length - 44) / 48000.0), 1)
+        $specHdrs = @('X-Speculative', '1', 'X-Audio-Sec', [string]$audSec, 'X-Window-Context-B64', $winB64)
+        $specTag = @{ SpokenMs = $script:voiceNative.SpokenMs; AudioSec = $audSec }
+        $script:speculativeHttpJob = [SkydiveHttpJob]::StartPost('transcribe_speculative', "$baseUrl/api/voice/transcribe", $tok, $baseUrl, 'audio/wav', 'agent', $specWav, 20000, $specTag, $specHdrs, $false)
+      }
+    }
+
+    # Phase 2: Confirmed end-of-turn VAD
     if ($script:voiceNative.ConsumeVadTriggered()) {
       Submit-LiveAgentUtterance
       return
     }
+
     $hk = $script:hotkeyPreset
     $fc = $script:screenRing.Count
     if ($script:voiceNative.HasSpoken) {
       $script:pillDot.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#EF4444')
-      $script:pillTitle.Text = "ĐANG NGHE TRỰC TIẾP (Quay 4 FPS - $fc khung) | Ngừng ~1.1s hoặc bấm $hk để chạy"
+      $specHint = if ($null -ne $script:speculativeHttpJob) { ' [STT gối đầu]' } else { '' }
+      $script:pillTitle.Text = "ĐANG NGHE ($fc khung)$specHint | Ngừng ~0.9s hoặc bấm $hk để chạy"
       if (-not $script:pillRunNow.Visible) {
         $script:pillRunNow.Visible = $true
-        $script:pillTitle.Size = New-Object System.Drawing.Size(410, 20)
+        $script:pillTitle.Size = New-Object System.Drawing.Size(430, 20)
       }
     } else {
       $script:pillDot.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#10B981')
-      $script:pillTitle.Text = "LIVE SKYDIVE AGENT (Quay 4 FPS) | Hãy nói yêu cầu... ($hk / Esc tắt)"
+      $script:pillTitle.Text = "LIVE SKYDIVE AGENT (UIA + 4 FPS) | Hãy nói yêu cầu... ($hk / Esc tắt)"
     }
     return
   }
@@ -1640,7 +2264,7 @@ function Sync-HotkeyRegistration {
   }
 }
 
-function Invoke-Win32AgentActions($Actions) {
+function Invoke-Win32AgentActions($Actions, $UiMarkMap = $null) {
   if (-not $Actions) { return '' }
   $summaries = New-Object System.Collections.Generic.List[string]
   $prevClip = $null
@@ -1651,19 +2275,49 @@ function Invoke-Win32AgentActions($Actions) {
     $argStr = if ($null -ne $a.arg) { [string]$a.arg } else { '' }
     $numVal = if ($null -ne $a.num) { [int]$a.num } else { 0 }
     switch ($kind) {
+      'click_id' {
+        if ($UiMarkMap -and $numVal -gt 0 -and $UiMarkMap.ContainsKey($numVal)) {
+          $mk = $UiMarkMap[$numVal]
+          [SkydiveNative]::ClickScreenPixel([int]$mk.ScreenX, [int]$mk.ScreenY, 'left', 1)
+          $lbl = if ($mk.Name) { " '$($mk.Name)'" } else { '' }
+          $summaries.Add("click_id(#$numVal$lbl)")
+        } else {
+          [SkydiveNative]::ClickCursorNorm([double]$a.x, [double]$a.y, 'left', 1)
+          $summaries.Add("click($([int]$a.x),$([int]$a.y))")
+        }
+        Start-Sleep -Milliseconds 45
+      }
       'click' {
-        [SkydiveNative]::ClickCursorNorm([double]$a.x, [double]$a.y, 'left', 1)
-        $summaries.Add("click($([int]$a.x),$([int]$a.y))")
+        if ($UiMarkMap -and $numVal -gt 0 -and $UiMarkMap.ContainsKey($numVal)) {
+          $mk = $UiMarkMap[$numVal]
+          [SkydiveNative]::ClickScreenPixel([int]$mk.ScreenX, [int]$mk.ScreenY, 'left', 1)
+          $summaries.Add("click_id(#$numVal)")
+        } else {
+          [SkydiveNative]::ClickCursorNorm([double]$a.x, [double]$a.y, 'left', 1)
+          $summaries.Add("click($([int]$a.x),$([int]$a.y))")
+        }
         Start-Sleep -Milliseconds 45
       }
       'right_click' {
-        [SkydiveNative]::ClickCursorNorm([double]$a.x, [double]$a.y, 'right', 1)
-        $summaries.Add("right_click($([int]$a.x),$([int]$a.y))")
+        if ($UiMarkMap -and $numVal -gt 0 -and $UiMarkMap.ContainsKey($numVal)) {
+          $mk = $UiMarkMap[$numVal]
+          [SkydiveNative]::ClickScreenPixel([int]$mk.ScreenX, [int]$mk.ScreenY, 'right', 1)
+          $summaries.Add("right_click(#$numVal)")
+        } else {
+          [SkydiveNative]::ClickCursorNorm([double]$a.x, [double]$a.y, 'right', 1)
+          $summaries.Add("right_click($([int]$a.x),$([int]$a.y))")
+        }
         Start-Sleep -Milliseconds 45
       }
       'double_click' {
-        [SkydiveNative]::ClickCursorNorm([double]$a.x, [double]$a.y, 'left', 2)
-        $summaries.Add("double_click($([int]$a.x),$([int]$a.y))")
+        if ($UiMarkMap -and $numVal -gt 0 -and $UiMarkMap.ContainsKey($numVal)) {
+          $mk = $UiMarkMap[$numVal]
+          [SkydiveNative]::ClickScreenPixel([int]$mk.ScreenX, [int]$mk.ScreenY, 'left', 2)
+          $summaries.Add("double_click(#$numVal)")
+        } else {
+          [SkydiveNative]::ClickCursorNorm([double]$a.x, [double]$a.y, 'left', 2)
+          $summaries.Add("double_click($([int]$a.x),$([int]$a.y))")
+        }
         Start-Sleep -Milliseconds 55
       }
       'move' {
@@ -1677,13 +2331,18 @@ function Invoke-Win32AgentActions($Actions) {
         Start-Sleep -Milliseconds 45
       }
       'scroll' {
-        $d = if ($numVal -ne 0) { $numVal } else { -4 }
+        $d = if ($numVal -ne 0) { $numVal } else { -5 }
         [SkydiveNative]::ScrollCursorNorm([double]$a.x, [double]$a.y, $d)
         $summaries.Add("scroll($d @ $([int]$a.x),$([int]$a.y))")
         Start-Sleep -Milliseconds 45
       }
       { $_ -eq 'type' -or $_ -eq 'type_enter' } {
         $sendEnter = ($kind -eq 'type_enter')
+        if ($UiMarkMap -and $numVal -gt 0 -and $UiMarkMap.ContainsKey($numVal)) {
+          $mk = $UiMarkMap[$numVal]
+          [SkydiveNative]::ClickScreenPixel([int]$mk.ScreenX, [int]$mk.ScreenY, 'left', 1)
+          Start-Sleep -Milliseconds 65
+        }
         if ($argStr.Length -gt 0) {
           if (-not $clipTouched) {
             $clipTouched = $true
@@ -1698,7 +2357,8 @@ function Invoke-Win32AgentActions($Actions) {
           [SkydiveNative]::SendCtrlV([bool]$sendEnter)
           Start-Sleep -Milliseconds 85
           $shortT = if ($argStr.Length -gt 24) { $argStr.Substring(0, 24) + '...' } else { $argStr }
-          $summaries.Add("type('$shortT', enter=$sendEnter)")
+          $idNote = if ($numVal -gt 0) { "#$numVal," } else { '' }
+          $summaries.Add("type(${idNote}'$shortT', enter=$sendEnter)")
         } elseif ($sendEnter) {
           [SkydiveNative]::SendKeyChord('enter')
           $summaries.Add('key(enter)')
@@ -1745,14 +2405,16 @@ function Invoke-Win32AgentActions($Actions) {
 
 function Start-LiveAgentListening([string]$DetailBody = '') {
   if (-not $script:agentLiveOpen) { return }
+  Stop-SettleTimer
   $script:pendingHttpJob = $null
+  $script:speculativeHttpJob = $null
   $script:agentStepBusy = $false
   $script:voiceBusy = $false
   $script:agentAbortRequested = $false
   $script:voiceNative.VadAutoStopEnabled = $true
   if (-not $script:screenStreamTimer.Enabled) {
     try {
-      $initSnap = [SkydiveNative]::CaptureScreenSnapshot(1280, 68)
+      $initSnap = [SkydiveNative]::CaptureScreenSnapshotEx(1280, 68, $false, $false)
       if ($initSnap -and $initSnap.CaptureOk) { $script:screenRing.Add($initSnap) }
     } catch {}
     $script:screenStreamTimer.Start()
@@ -1768,21 +2430,21 @@ function Start-LiveAgentListening([string]$DetailBody = '') {
   $script:voiceRecStartedAt = [DateTime]::UtcNow
   try { [void][SkydiveNative]::RegisterHotKey($script:voiceNative.Handle, $script:HOTKEY_ID_ESC, 0x4000, 0x1B) } catch {}
   $hk = $script:hotkeyPreset
-  Show-VoicePill "LIVE SKYDIVE AGENT (Quay 4 FPS) | Hãy nói yêu cầu... ($hk / Esc tắt)" '#10B981' $DetailBody 0
+  Show-VoicePill "LIVE SKYDIVE AGENT (UIA + 4 FPS) | Hãy nói yêu cầu... ($hk / Esc tắt)" '#10B981' $DetailBody 0
   if (-not $script:recClockTimer.Enabled) { $script:recClockTimer.Start() }
   $miTrigger.Text = "Tắt Live Skydive Agent ($hk)"
 }
 
 function Stop-LiveAgentSession([string]$ReasonMsg = 'Đã tắt phiên Live Skydive Agent') {
   $script:agentAbortRequested = $true
+  Stop-SettleTimer
+  if ($script:pendingHttpJob) { $script:pendingHttpJob.Aborted = $true }
+  if ($script:speculativeHttpJob) { $script:speculativeHttpJob.Aborted = $true }
   $script:pendingHttpJob = $null
+  $script:speculativeHttpJob = $null
   $script:agentLiveOpen = $false
   $script:agentStepBusy = $false
   $script:voiceBusy = $false
-  if ($script:nextStepTimer) {
-    try { $script:nextStepTimer.Stop(); $script:nextStepTimer.Dispose() } catch {}
-    $script:nextStepTimer = $null
-  }
   $script:recClockTimer.Stop()
   $script:screenStreamTimer.Stop()
   $script:screenRing.Clear()
@@ -1797,7 +2459,14 @@ function Stop-LiveAgentSession([string]$ReasonMsg = 'Đã tắt phiên Live Skyd
   }
 }
 
-function Invoke-LiveAgentStep([string]$Goal, [int]$Step = 1, $InitialFramePack = $null) {
+function Invoke-LiveAgentStep(
+  [string]$Goal,
+  [int]$Step = 1,
+  $InitialFramePack = $null,
+  [string]$VerificationNote = '',
+  [switch]$FromSpeculative,
+  [double]$AudioSec = 0.0
+) {
   if ($script:agentAbortRequested -or -not $script:agentLiveOpen) {
     if ($script:agentLiveOpen) { Start-LiveAgentListening 'Đã dừng thao tác theo yêu cầu (Esc).' }
     return
@@ -1810,33 +2479,101 @@ function Invoke-LiveAgentStep([string]$Goal, [int]$Step = 1, $InitialFramePack =
   $script:agentStepBusy = $true
   $script:voiceBusy = $true
 
-  $pack = if ($InitialFramePack) { $InitialFramePack } else { Get-RollingAgentFrames -ForceFresh }
+  $pack = if ($InitialFramePack) { $InitialFramePack } else { Get-RollingAgentFrames -ForceFresh -IncludeUiaAndCrop }
   $snap = $pack.Latest
-  $goalShort = if ($Goal.Length -gt 44) { $Goal.Substring(0, 44) + '...' } else { $Goal }
-  $frameCnt = @($pack.Frames).Count
-  Show-VoicePill "Bước $Step ($frameCnt khung 720p) | Đang xử lý: $goalShort" '#F59E0B' "Đã nghe: `"$Goal`"" 0
+  $uiMarkMap = @{}
+  $uiMarkDtos = @()
+  if ($snap -and $snap.UiMarks) {
+    foreach ($mk in $snap.UiMarks) {
+      $uiMarkMap[[int]$mk.Id] = $mk
+      $uiMarkDtos += @{
+        id   = [int]$mk.Id
+        role = [string]$mk.Role
+        name = [string]$mk.Name
+        x    = [int]$mk.NormX
+        y    = [int]$mk.NormY
+      }
+    }
+  }
+
+  $goalShort = if ($Goal.Length -gt 42) { $Goal.Substring(0, 42) + '...' } else { $Goal }
+  $mkCount = $uiMarkDtos.Count
+  Show-VoicePill "Bước $Step ($mkCount nút UIA) | Đang xử lý: $goalShort" '#F59E0B' "Đã nghe: `"$Goal`"" 0
 
   $bodyObj = @{
-    goal         = $Goal
-    step         = $Step
-    maxSteps     = 3
-    screenWidth  = [int]$snap.ScreenWidth
-    screenHeight = [int]$snap.ScreenHeight
-    cursorX      = [int]$snap.CursorX
-    cursorY      = [int]$snap.CursorY
-    frames       = @($pack.Frames)
-    history      = @($script:agentHistory)
+    goal              = $Goal
+    step              = $Step
+    maxSteps          = 6
+    fromSpeculative   = [bool]$FromSpeculative
+    audioSec          = $AudioSec
+    monitorIndex      = [int]$snap.MonitorIndex
+    screenWidth       = [int]$snap.ScreenWidth
+    screenHeight      = [int]$snap.ScreenHeight
+    cursorX           = [int]$snap.CursorX
+    cursorY           = [int]$snap.CursorY
+    activeWindowTitle = [string]$snap.ActiveWindowTitle
+    frames            = @($pack.Frames)
+    focusCrop         = [string]$snap.FocusCropDataUrl
+    focusCropLabel    = [string]$snap.FocusCropLabel
+    uiMarks           = $uiMarkDtos
+    subgoals          = @($script:agentSubgoals)
+    verificationNote  = $VerificationNote
+    history           = @($script:agentHistory)
   }
-  $jsonBytes = [System.Text.Encoding]::UTF8.GetBytes(($bodyObj | ConvertTo-Json -Depth 6 -Compress))
-  $stepTag = @{ Goal = $Goal; Step = $Step; FrameCount = $frameCnt }
-  $script:pendingHttpJob = [SkydiveHttpJob]::StartPost('agent_step', "$baseUrl/api/voice/agent-step", $token, $baseUrl, 'application/json; charset=utf-8', '', $jsonBytes, 45000, $stepTag)
+  $jsonBytes = [System.Text.Encoding]::UTF8.GetBytes(($bodyObj | ConvertTo-Json -Depth 7 -Compress))
+  $stepTag = @{
+    Goal           = $Goal
+    Step           = $Step
+    MarkCount      = $mkCount
+    PreSnap        = $snap
+    UiMarkMap      = $uiMarkMap
+    EarlyCount     = 0
+    EarlySummaries = (New-Object System.Collections.Generic.List[string])
+    HadOpen        = $false
+    HadType        = $false
+    FinalEvent     = $null
+  }
+  $script:pendingHttpJob = [SkydiveHttpJob]::StartPost(
+    'agent_step',
+    "$baseUrl/api/voice/agent-step?stream=1",
+    $token,
+    $baseUrl,
+    'application/json; charset=utf-8',
+    '',
+    $jsonBytes,
+    45000,
+    $stepTag,
+    $null,
+    $true
+  )
   if (-not $script:recClockTimer.Enabled) { $script:recClockTimer.Start() }
 }
 
 function Submit-LiveAgentUtterance {
   if (-not $script:agentLiveOpen -or $script:agentStepBusy) { return }
+  $finalSpokenMs = $script:voiceNative.SpokenMs
   $wavBytes = $script:voiceNative.StopRecording()
-  $framePack = Get-RollingAgentFrames
+  $framePack = Get-RollingAgentFrames -ForceFresh -IncludeUiaAndCrop
+
+  # Check if Speculative Early-STT job is valid and covers the entire spoken utterance!
+  if ($null -ne $script:speculativeHttpJob -and -not $script:speculativeHttpJob.Aborted) {
+    $specJob = $script:speculativeHttpJob
+    $script:speculativeHttpJob = $null
+    $specSpoken = [int]$specJob.Tag.SpokenMs
+    if ($finalSpokenMs -le ($specSpoken + 90)) {
+      $specJob.Tag.FramePack = $framePack
+      $specJob.JobKind = 'transcribe_agent_spec'
+      $script:agentStepBusy = $true
+      $script:voiceBusy = $true
+      $script:agentAbortRequested = $false
+      Show-VoicePill 'Hoàn tất nhận diện giọng gối đầu...' '#F59E0B' '' 0
+      $script:pendingHttpJob = $specJob
+      if (-not $script:recClockTimer.Enabled) { $script:recClockTimer.Start() }
+      return
+    }
+  }
+  $script:speculativeHttpJob = $null
+
   if (-not $wavBytes -or $wavBytes.Length -lt 1600) {
     Start-LiveAgentListening ''
     return
@@ -1851,8 +2588,11 @@ function Submit-LiveAgentUtterance {
   $script:agentAbortRequested = $false
   Show-VoicePill 'Đang nhận diện giọng nói (0.0s)...' '#F59E0B' '' 0
 
-  $utterTag = @{ FramePack = $framePack }
-  $script:pendingHttpJob = [SkydiveHttpJob]::StartPost('transcribe_agent', "$baseUrl/api/voice/transcribe", $token, $baseUrl, 'audio/wav', 'agent', $wavBytes, 25000, $utterTag)
+  $winB64 = [SkydiveNative]::GetOpenWindowsVocabularyB64()
+  $audSec = [Math]::Round([Math]::Max(0.4, ($wavBytes.Length - 44) / 48000.0), 1)
+  $hdrs = @('X-Audio-Sec', [string]$audSec, 'X-Window-Context-B64', $winB64)
+  $utterTag = @{ FramePack = $framePack; AudioSec = $audSec }
+  $script:pendingHttpJob = [SkydiveHttpJob]::StartPost('transcribe_agent', "$baseUrl/api/voice/transcribe", $token, $baseUrl, 'audio/wav', 'agent', $wavBytes, 25000, $utterTag, $hdrs, $false)
   if (-not $script:recClockTimer.Enabled) { $script:recClockTimer.Start() }
 }
 
@@ -1862,6 +2602,7 @@ function Start-VoiceCapture {
     $script:agentLiveOpen = $true
     $script:screenRing.Clear()
     $script:agentHistory.Clear()
+    $script:agentSubgoals = @()
     Start-LiveAgentListening ''
     return
   }
@@ -1904,7 +2645,9 @@ function Stop-VoiceCapture([bool]$Cancel = $false) {
 
   $script:voiceBusy = $true
   Show-VoicePill 'Đang xử lý giọng nói (0.0s)...' '#F59E0B'
-  $script:pendingHttpJob = [SkydiveHttpJob]::StartPost('transcribe_classic', "$baseUrl/api/voice/transcribe", $token, $baseUrl, 'audio/wav', $script:voiceMode, $wavBytes, 40000, $null)
+  $winB64 = [SkydiveNative]::GetOpenWindowsVocabularyB64()
+  $hdrs = @('X-Window-Context-B64', $winB64)
+  $script:pendingHttpJob = [SkydiveHttpJob]::StartPost('transcribe_classic', "$baseUrl/api/voice/transcribe", $token, $baseUrl, 'audio/wav', $script:voiceMode, $wavBytes, 40000, $null, $hdrs, $false)
   $script:recClockTimer.Start()
 }
 
@@ -1939,11 +2682,9 @@ $script:pillClose.Add_Click({
   if ($script:agentLiveOpen) {
     if ($script:agentStepBusy) {
       $script:agentAbortRequested = $true
+      Stop-SettleTimer
+      if ($script:pendingHttpJob) { $script:pendingHttpJob.Aborted = $true }
       $script:pendingHttpJob = $null
-      if ($script:nextStepTimer) {
-        try { $script:nextStepTimer.Stop(); $script:nextStepTimer.Dispose() } catch {}
-        $script:nextStepTimer = $null
-      }
       Start-LiveAgentListening 'Đã dừng thao tác hiện tại - Sẵn sàng nghe lệnh mới.'
     } else {
       Stop-LiveAgentSession
@@ -1965,11 +2706,9 @@ $script:voiceNative.add_HotKeyPressed({
     if ($script:agentLiveOpen) {
       if ($script:agentStepBusy) {
         $script:agentAbortRequested = $true
+        Stop-SettleTimer
+        if ($script:pendingHttpJob) { $script:pendingHttpJob.Aborted = $true }
         $script:pendingHttpJob = $null
-        if ($script:nextStepTimer) {
-          try { $script:nextStepTimer.Stop(); $script:nextStepTimer.Dispose() } catch {}
-          $script:nextStepTimer = $null
-        }
         Start-LiveAgentListening 'Đã dừng thao tác hiện tại (Esc) - Sẵn sàng nghe lệnh mới.'
       } else {
         Stop-LiveAgentSession
@@ -1987,7 +2726,7 @@ $miTrigger.Font = New-Object System.Drawing.Font($miTrigger.Font, [System.Drawin
 $miTrigger.Add_Click({ Toggle-VoiceCapture })
 
 $miModeMenu = New-Object System.Windows.Forms.ToolStripMenuItem('Chế độ hoạt động')
-$miModeAgent = New-Object System.Windows.Forms.ToolStripMenuItem('Skydive Agent (Quay màn hình 4 FPS + Thao tác máy)')
+$miModeAgent = New-Object System.Windows.Forms.ToolStripMenuItem('Skydive Agent (UIA Set-of-Mark + Multi-Step 6 bước)')
 $miModeAgent.Checked = $true
 $miModeAgent.Add_Click({ if (Invoke-AgentApi '/api/settings' @{ voiceMode = 'agent' }) { Update-TrayState } })
 
@@ -2102,7 +2841,7 @@ function Update-TrayState {
   $cnt = if ($st.stats -and $null -ne $st.stats.totalCount) { [int]$st.stats.totalCount } else { 0 }
   $miHeader.Text = "$provTag | Phím: $($script:hotkeyPreset) | $cnt lượt"
 
-  $tip = "Skydive Agent | $provTag | Phím $($script:hotkeyPreset)"
+  $tip = "Skydive v1.1 | $provTag | Phím $($script:hotkeyPreset)"
   if ($tip.Length -gt 63) { $tip = $tip.Substring(0, 63) }
   $notify.Text = $tip
 
@@ -2129,15 +2868,15 @@ Start-Sleep -Milliseconds 1000
 Update-TrayState
 $notify.ShowBalloonTip(
   2800,
-  'Skydive Desktop Agent đang chạy',
-  "Bấm phím $($script:hotkeyPreset) để bật Live quay màn hình + giọng nói hoặc nháy đúp mở Bảng điều khiển.",
+  'Skydive Desktop Agent v1.1 đang chạy',
+  "Bấm phím $($script:hotkeyPreset) để bật Live UIA Set-of-Mark + Giọng nói gối đầu hoặc nháy đúp mở Bảng điều khiển.",
   [System.Windows.Forms.ToolTipIcon]::Info
 )
 
 [System.Windows.Forms.Application]::Run()
 
 try { $timer.Dispose() } catch {}
-try { if ($script:nextStepTimer) { $script:nextStepTimer.Dispose() } } catch {}
+Stop-SettleTimer
 try { $script:screenStreamTimer.Dispose() } catch {}
 try { $script:recClockTimer.Dispose() } catch {}
 try { $script:pillHideTimer.Dispose() } catch {}

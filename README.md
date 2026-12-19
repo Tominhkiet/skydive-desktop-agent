@@ -1,24 +1,40 @@
 # Skydive Desktop Agent
 
-Real-time hands-free voice + continuous 4-FPS screen-aware Computer-Use Agent for Windows.
-Zero external npm dependencies (runs directly on Node.js 20+ and native Windows PowerShell / Win32 APIs).
+Real-time hands-free voice + Win32 UIAutomation Set-of-Mark (`[#ID]`) + Multi-Step Screen-Aware Computer-Use Agent for Windows.
+Zero external npm dependencies (runs directly on Node.js 20+ and native Windows PowerShell / `.NET` / Win32 APIs).
 
-## Key Capabilities
+## Key Capabilities (v1.1.0)
 
-- **Continuous 4-FPS Rolling Screen Buffer in RAM (`1280x720` JPEG)**:
-  - DPI-aware physical pixel capture (`SetProcessDPIAware`) with live red cursor crosshair overlay.
-  - Non-activating floating HUD pill excluded from screen capture via Win32 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so the agent never sees or clicks its own overlay.
-  - Motion-aware frame selection (`8x8` luminance diff): sends 1 high-detail frame when static and a 2-frame `[previous, current]` pair when screen motion is detected.
-- **Real-Time Hands-Free Voice (Adaptive VAD + 24kHz Audio Pipeline)**:
-  - Records hardware `48,000 Hz Stereo`, auto-selects the cleanest non-phase-cancelled channel for laptop microphone arrays, applies a 3-tap FIR low-pass filter down to `24,000 Hz`, and normalizes speech via 95th-percentile AGC with soft-knee limiting.
-  - Adaptive hysteresis Voice Activity Detection (`~1.05s - 1.25s` natural pause auto-submit, or tap the hotkey again / click `Chay` to submit immediately in `0ms`).
-- **Direct Win32 Computer-Use Execution**:
-  - Normalized `0..1000` mouse coordinates (`click`, `right_click`, `double_click`, `move`, `drag`, `scroll`), Unicode clipboard-backed typing (`type`, `type_enter`), keyboard chords (`key`, e.g. `ctrl+l`, `ctrl+t`, `alt+tab`), and foreground app/URL launcher (`open` with `AttachThreadInput` + `SetForegroundWindow`).
-  - `2ms` instant fast-path for direct site/app/search commands (`YouTube`, `Gmail`, `Google`, `GitHub`, `ChatGPT`, `Facebook`, `Zalo`, `Notepad`, `Calculator`, `Explorer`).
-  - Multi-turn session conversation memory (remembers prior turns across follow-up commands) + 3-step anti-loop safety guard + instant `Esc` emergency stop.
-- **Dual Provider Support (API Key or CLI Login)**:
-  1. **OpenAI-Compatible API (`openai-api`)**: Works with standard `OPENAI_API_KEY` and `OPENAI_BASE_URL` (OpenAI, OpenRouter, Gemini OpenAI-compatible endpoint, Groq, local vLLM/LM Studio).
-  2. **Codex CLI OAuth (`codex-cli`)**: Works out of the box with a local `codex login` session (`~/.codex/auth.json`) without requiring a separate API key.
+### 1. Precision Screen & Voice Recognition
+- **Win32 UIAutomation + Set-of-Mark (`[#ID]` Pixel-Exact Grounding)**:
+  - Harvests live interactive controls (`Button`, `Edit`, `Hyperlink`, `TabItem`, `MenuItem`, `ComboBox`, `CheckBox`, `ListItem`) from the foreground window via `.NET UIAutomation` (bounded `48ms` timeout so unresponsive apps never stall capture).
+  - Overlays high-contrast `[#1]..[#N]` badges onto the screenshot and exposes `click_id(#N)` + `type(#N, text)` so the agent clicks **100% exact physical control centers** instead of guessing compressed coordinates.
+- **Multi-Monitor & 1:1 High-Res Focus Crop**:
+  - Automatically tracks the active display (`Screen.FromPoint` / foreground window monitor) across multi-monitor setups and sends an additional `1:1` unscaled focus crop of the active window or cursor region so small 9-10pt text stays crisp.
+- **Dynamic Window Vocabulary STT + 24kHz Audio Pipeline**:
+  - Injects live open window and browser tab titles (`GetWindowTextW`) into the Speech-to-Text prompt on every utterance so proper nouns, repo names, contacts, and tabs transcribe accurately in Vietnamese and English.
+  - Records hardware `48,000 Hz Stereo`, selects the highest-SNR non-phase-cancelled channel, applies a 3-tap FIR low-pass filter to `24,000 Hz`, and normalizes speech via 95th-percentile AGC with soft-knee limiting.
+  - Floating HUD pill is excluded from screen capture via `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so the agent never sees or clicks its own overlay.
+
+### 2. Autonomous Multi-Step Task Engine
+- **Adaptive Screen-Settle Gate (`16x16` Luminance Diff)**:
+  - Dynamically waits between multi-step actions (`up to 6-8 steps` with structured `subgoals` tracking) until newly opened pages/apps render and visually stabilize (`~260ms` for fast UI clicks, up to `3.4s` for heavy web page loads) — eliminating blank-screen premature clicks.
+- **Post-Action Focus & Diff Self-Verification**:
+  - Inspects Win32 `GetGUIThreadInfo` caret/focus state, UIAutomation focused role, and pre/post `16x16` pixel diffs after each step, feeding explicit verification diagnostics (`diff=0` miss warnings vs `focus=Edit` confirmation) into the next step so the planner self-corrects missed clicks automatically.
+- **Session Memory & Anti-Loop Guard**:
+  - Maintains rolling multi-turn conversation memory (`sessionTurns`) for natural follow-up commands (`"mở chưa?"`, `"bấm bài đầu tiên"`, `"đóng nó đi"`), paired with duplicate-click/key loop blocking and instant `Esc` emergency abort.
+
+### 3. Ultra-Low-Latency Execution
+- **Two-Stage Speculative Early-STT (`480ms` Pre-Upload)**:
+  - Begins uploading a background speculative audio snapshot at `480ms` of pause while keeping the microphone open; if the user finishes speaking (`~920ms` VAD), the transcription is already nearly or completely finished, cutting perceived STT wait nearly in half (or seamlessly discarded if the user keeps talking).
+- **Expanded `<3ms` Local Intent Router (`40+` Zero-LLM Commands)**:
+  - Instant execution (`<3ms`) for `26+` websites and Windows apps (`YouTube`, `Gmail`, `Google`, `GitHub`, `ChatGPT`, `Facebook`, `Zalo`, `Shopee`, `TikTok`, `VS Code`, `Terminal`, `Task Manager`, `Settings`, `Explorer`, `Notepad`, `Calculator`), `7` direct search engines (including compound Step-1 fast-open `"Mở YouTube tìm nhạc Lofi rồi bấm bài đầu tiên"`), browser tab management (`ctrl+t`, `ctrl+w`, `ctrl+shift+t`, `ctrl+tab`), scrolling, window snapping, media/volume controls, and clipboard shortcuts.
+- **`actions-first` Schema + Streaming First-Action Dispatch (`NDJSON`)**:
+  - Orders `"actions"` ahead of `"reply"` in the JSON schema and streams `early_action` events over chunked NDJSON as soon as `actions[0]` closes on the LLM token stream — dispatching mouse/keyboard actions `300-500ms` earlier while the spoken summary text finishes generating.
+
+### 4. Dual Provider Support (API Key or CLI Login)
+1. **OpenAI-Compatible API (`openai-api`)**: Standard `OPENAI_API_KEY` + `OPENAI_BASE_URL` (OpenAI, OpenRouter, Gemini OpenAI-compatible endpoint, Groq, local vLLM/LM Studio).
+2. **Codex CLI OAuth (`codex-cli`)**: Uses a local `codex login` session (`~/.codex/auth.json`) out of the box without requiring a separate API key.
 
 ## Requirements
 
@@ -29,10 +45,10 @@ Zero external npm dependencies (runs directly on Node.js 20+ and native Windows 
 
 1. Clone the repository:
    ```powershell
-   git clone https://github.com/<your-username>/skydive-desktop-agent.git
+   git clone https://github.com/Tominhkiet/skydive-desktop-agent.git
    cd skydive-desktop-agent
    ```
-2. *(Optional)* Copy `.env.example` to `.env` if you want to preconfigure `OPENAI_API_KEY` or `PORT=17890` (you can also configure everything directly in the Web Control Panel UI at `http://127.0.0.1:17890/`).
+2. *(Optional)* Copy `.env.example` to `.env` to preconfigure `OPENAI_API_KEY` or `PORT=17890` (or configure everything directly in the Web Control Panel at `http://127.0.0.1:17890/`).
    - If you already signed in via `codex login`, `SKYDIVE_PROVIDER=auto` detects `~/.codex/auth.json` automatically.
 3. Double-click **`Start-Skydive-Agent.cmd`** (or run `Start-Tray-Hidden.vbs`).
    - A green **`S`** icon appears in the Windows System Tray and opens the Control Panel at `http://127.0.0.1:17890/`.
@@ -40,11 +56,11 @@ Zero external npm dependencies (runs directly on Node.js 20+ and native Windows 
 ## Hotkeys & Controls
 
 - **`F9`** (or `Ctrl+Shift+Space` / `Alt+Q` / `Alt+~`, configurable in UI or Tray menu):
-  - Press once to open **Live Skydive Agent** (starts 4-FPS RAM screen buffer + continuous VAD microphone).
-  - Speak naturally in Vietnamese or English; pause `~1.1s` (or press the hotkey again right after speaking) to execute.
+  - Press once to open **Live Skydive Agent** (starts 4-FPS RAM screen buffer + Two-Stage Speculative VAD microphone).
+  - Speak naturally in Vietnamese or English; pause `~0.9s` (or press the hotkey again / click `Chay`) to execute immediately.
   - Press the hotkey while silent (or click `Tat`) to close the Live session (`0%` idle CPU, mic and screen buffer stopped).
 - **`Esc`**:
-  - While executing actions: immediately aborts the active action batch and returns to standby listening.
+  - While executing actions or waiting for screen settle: immediately aborts the active multi-step chain and returns to standby listening.
   - While idle in standby: closes the Live session.
 
 ## Security & Privacy
