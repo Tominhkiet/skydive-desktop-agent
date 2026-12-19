@@ -39,7 +39,7 @@ loadDotEnv(join(ROOT_DIR, '.env'));
 
 const PORT = Math.max(1024, Math.min(65535, Number.parseInt(process.env.PORT || '17890', 10) || 17890));
 const HOST = process.env.HOST || '127.0.0.1';
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 const INSTANCE_ID = randomBytes(8).toString('hex');
 const CONTROL_TOKEN = randomBytes(24).toString('base64url');
 
@@ -1307,7 +1307,28 @@ const server = http.createServer(async (req, res) => {
     try {
       const cleanText = await transcribeAudioBuffer(rawBuf, blobType, fileExt, windowContext);
       let replyText = null;
-      if (!isSpeculative && effMode === 'ask' && cleanText.length > 0) {
+      let instantPlan = null;
+      if (effMode === 'agent' && cleanText.length > 0) {
+        const fastHit = tryInstantFastPath(cleanText);
+        if (fastHit) {
+          instantPlan = {
+            ok: true,
+            step: 1,
+            reply: fastHit.reply,
+            done: Boolean(fastHit.done),
+            continuous: false,
+            stopAutopilot: Boolean(fastHit.stopAutopilot),
+            fastPath: true,
+            subgoals: fastHit.subgoals || [],
+            actions: fastHit.actions || [],
+          };
+          if (!isSpeculative) {
+            runtimeStats.fastPathHits += 1;
+            replyText = fastHit.reply;
+            recordSessionTurn(cleanText, fastHit.reply, fastHit.actions || []);
+          }
+        }
+      } else if (!isSpeculative && effMode === 'ask' && cleanText.length > 0) {
         replyText = await runTextAsk(cleanText);
         if (replyText) replyText = replyText.replace(/[\p{Extended_Pictographic}\uFE0F]/gu, '').trim();
       }
@@ -1335,6 +1356,7 @@ const server = http.createServer(async (req, res) => {
         speculative: isSpeculative,
         text: cleanText,
         reply: replyText,
+        instantPlan,
         mode: effMode,
         autoEnter: settings.voiceAutoEnter,
         audioSec,
@@ -1390,8 +1412,8 @@ const server = http.createServer(async (req, res) => {
     const nowMs = Date.now();
     runtimeStats.sessionTurns = runtimeStats.sessionTurns.filter(t => t && nowMs - (t.atMs || 0) <= 20 * 60_000).slice(-8);
 
-    // Check <3ms Instant Local Router on Step 1
-    if (step === 1) {
+    // Check <3ms Instant Local Router on Step 1 (or any Stop command)
+    if (step === 1 || isStopAutopilotCommand(goal)) {
       const fastHit = tryInstantFastPath(goal);
       if (fastHit) {
         const fastDur = Math.max(1, Date.now() - t0);
@@ -1542,26 +1564,38 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    let earlyRawConsumed = 0;
+    let earlyHalted = false;
     const onPartialText = wantNdjsonStream
       ? partial => {
           if (res.destroyed || res.writableEnded) return;
           const extracted = extractCompletedActionsFromPartialJson(partial);
-          while (inspectedRawCount < extracted.length && earlyDispatched.length < 6) {
-            const cand = extracted[inspectedRawCount++];
+          while (inspectedRawCount < extracted.length && !earlyHalted && earlyDispatched.length < 6) {
+            const cand = extracted[inspectedRawCount];
             const check = antiLoop.filterAction(cand);
             if (check.blocked) {
               loopBlocked = true;
+              inspectedRawCount += 1;
+              earlyRawConsumed = inspectedRawCount;
               continue;
             }
-            if (!check.allowed) continue;
-            // Stream the very first executable action immediately (300-500ms head start while reply generates!)
-            if (earlyDispatched.length === 0 && check.normalized.kind !== 'wait') {
-              earlyDispatched.push(check.normalized);
-              runtimeStats.earlyStreamActions += 1;
-              try {
-                res.write(JSON.stringify({ type: 'early_action', index: 0, action: check.normalized }) + '\n');
-              } catch {}
+            if (!check.allowed) {
+              inspectedRawCount += 1;
+              earlyRawConsumed = inspectedRawCount;
+              continue;
             }
+            if (check.normalized.kind === 'wait') {
+              earlyHalted = true;
+              break;
+            }
+            inspectedRawCount += 1;
+            earlyRawConsumed = inspectedRawCount;
+            const outIdx = earlyDispatched.length;
+            earlyDispatched.push(check.normalized);
+            runtimeStats.earlyStreamActions += 1;
+            try {
+              res.write(JSON.stringify({ type: 'early_action', index: outIdx, action: check.normalized }) + '\n');
+            } catch {}
           }
         }
       : null;
@@ -1608,14 +1642,9 @@ const server = http.createServer(async (req, res) => {
 
       const rawActions = Array.isArray(plan.actions) ? plan.actions.slice(0, 6) : [];
       const freshAntiLoop = buildAntiLoopContext(hist, goal, { isContinuous, verificationNote });
-      const actions = [];
+      const actions = [...earlyDispatched];
 
-      if (earlyDispatched.length > 0) {
-        actions.push(earlyDispatched[0]);
-      }
-
-      const startIdx = earlyDispatched.length > 0 ? 1 : 0;
-      for (let idx = startIdx; idx < rawActions.length; idx++) {
+      for (let idx = earlyRawConsumed; idx < rawActions.length; idx++) {
         const check = freshAntiLoop.filterAction(rawActions[idx]);
         if (check.blocked) {
           loopBlocked = true;
