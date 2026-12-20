@@ -1596,7 +1596,7 @@ $script:recClockTimer.Add_Tick({
   if ($script:agentLiveOpen) {
     if ($script:agentStepBusy -or $script:actionPlanRunning -or $script:hudPill.IsConfirmActive) { return }
     $rms = [int]$script:audioEngine.CurrentRms
-    $bars = [Math]::Max(0, [Math]::Min(6, [int][Math]::Round($rms / 140.0)))
+    $bars = if ($rms -lt 15) { 0 } else { [Math]::Max(1, [Math]::Min(6, [int][Math]::Round([Math]::Log10([double]$rms / 10.0) * 3.0))) }
     $meter = '[' + ('|' * $bars) + ('.' * (6 - $bars)) + ']'
     $devName = [string]$script:audioEngine.ActiveDeviceName
     if ($devName.Length -gt 20) { $devName = $devName.Substring(0, 20) }

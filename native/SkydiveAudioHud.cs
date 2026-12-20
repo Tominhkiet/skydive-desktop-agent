@@ -291,13 +291,13 @@ public enum VoiceGateEventKind {
 public sealed class VoiceGateVad {
   public const int BlockMs = 20;
   public const int BlockSamples = 320;
-  public const double FloorMin = 85.0;
+  public const double FloorMin = 10.0;
   public const double FloorMax = 450.0;
-  public const double MinOnsetRms = 190.0;
-  public const double AlphaUp = 0.35;
-  public const double AlphaDown = 0.06;
-  public const double OnsetMultiplier = 2.35;
-  public const double SustainMultiplier = 1.60;
+  public const double MinOnsetRms = 36.0;
+  public const double AlphaUp = 0.25;
+  public const double AlphaDown = 0.22;
+  public const double OnsetMultiplier = 2.60;
+  public const double SustainMultiplier = 1.65;
   public const int OnsetBlocksRequired = 2;
   public const int MinSpeechMs = 100;
   public const int PreRollBlocks = 6;
@@ -310,7 +310,7 @@ public sealed class VoiceGateVad {
   private readonly List<short[]> _utteranceBlocks = new List<short[]>();
   private readonly List<short[]> _onsetPending = new List<short[]>();
 
-  private double _noiseFloor = 135.0;
+  private double _noiseFloor = 20.0;
   private double _currentRms = 0.0;
   private double _peakRms = 0.0;
   private bool _inSpeech = false;
@@ -360,7 +360,7 @@ public sealed class VoiceGateVad {
 
   public void ResetAll() {
     Reset();
-    _noiseFloor = 200.0;
+    _noiseFloor = 20.0;
     _currentRms = 0.0;
   }
 
@@ -395,7 +395,7 @@ public sealed class VoiceGateVad {
     _currentRms = rms;
 
     double onsetThresh = Math.Max(MinOnsetRms, _noiseFloor * OnsetMultiplier);
-    double sustainThresh = Math.Max(MinOnsetRms * 0.72, _noiseFloor * SustainMultiplier);
+    double sustainThresh = Math.Max(MinOnsetRms * 0.65, _noiseFloor * SustainMultiplier);
 
     if (!_inSpeech) {
       if (rms >= onsetThresh) {
@@ -1715,11 +1715,19 @@ public sealed class SkydiveAudioEngine : IDisposable {
       }
       int dc = (int)(sum / totalSamples);
 
-      // Trim trailing silence (>140ms)
+      int peakAbs = 0;
+      for (int i = 0; i < totalSamples; i++) {
+        int v = (int)BitConverter.ToInt16(work, i * 2) - dc;
+        int av = v < 0 ? -v : v;
+        if (av > peakAbs) peakAbs = av;
+      }
+
+      // Trim trailing silence (>140ms) with peak-adaptive threshold for quiet ANC headsets
+      int trimThresh = Math.Max(30, Math.Min(165, peakAbs / 6));
       int lastActiveIdx = totalSamples - 1;
       for (int i = totalSamples - 1; i >= 0; i--) {
         int v = (int)BitConverter.ToInt16(work, i * 2) - dc;
-        if (v > 165 || v < -165) {
+        if (v > trimThresh || v < -trimThresh) {
           lastActiveIdx = i;
           break;
         }
@@ -1732,32 +1740,33 @@ public sealed class SkydiveAudioEngine : IDisposable {
         work = trimmed;
       }
 
-      // 128-bin 95th-percentile AGC + 4:1 soft-knee limiter
-      int[] hist = new int[128];
+      // 256-bin fine-grained 95th-percentile AGC (up to 24x for quiet ANC mics) + 4:1 soft-knee limiter
+      int agcMinAmp = Math.Max(28, Math.Min(120, peakAbs / 8));
+      int[] hist = new int[256];
       int activeCount = 0;
       for (int i = 0; i < totalSamples; i++) {
         int v = (int)BitConverter.ToInt16(work, i * 2) - dc;
         int av = v < 0 ? -v : v;
-        if (av >= 120) {
-          int bin = av >> 8;
-          if (bin > 127) bin = 127;
+        if (av >= agcMinAmp) {
+          int bin = av >> 6;
+          if (bin > 255) bin = 255;
           hist[bin]++;
           activeCount++;
         }
       }
 
-      if (activeCount >= 400) {
+      if (activeCount >= 160) {
         int targetRank = (activeCount * 95) / 100;
         int acc = 0;
         int p95Bin = 1;
-        for (int b = 0; b < 128; b++) {
+        for (int b = 0; b < 256; b++) {
           acc += hist[b];
           if (acc >= targetRank) { p95Bin = b; break; }
         }
-        int p95Amp = Math.Max(220, (p95Bin + 1) * 256);
+        int p95Amp = Math.Max(64, (p95Bin + 1) * 64);
         double gain = 15500.0 / (double)p95Amp;
         if (gain < 1.0) gain = 1.0;
-        else if (gain > 8.5) gain = 8.5;
+        else if (gain > 24.0) gain = 24.0;
 
         for (int i = 0; i < totalSamples; i++) {
           int rawS = (int)BitConverter.ToInt16(work, i * 2) - dc;
