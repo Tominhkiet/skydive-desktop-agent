@@ -237,6 +237,7 @@ Ensure-BackendServer
 # Native Engines & HUD Components (SkydiveNative.dll v2.0.0)
 # ============================================================================
 $script:hotkeyWin    = New-Object SkydiveHotkeyWindow
+$script:hotkeyWin.AttachAsGlobalUiDispatcher()
 $script:visionEngine = New-Object SkydiveVisionEngine
 $script:inputEngine  = New-Object SkydiveInputEngine
 $script:audioEngine  = New-Object SkydiveAudioEngine
@@ -1541,9 +1542,16 @@ $script:recClockTimer.Add_Tick({
   # 3. Live listening status indicator
   if ($script:agentLiveOpen) {
     if ($script:agentStepBusy -or $script:actionPlanRunning -or $script:hudPill.IsConfirmActive) { return }
-    $ringCnt = $script:visionEngine.RingCount
+    $rms = [int]$script:audioEngine.CurrentRms
+    $bars = [Math]::Max(0, [Math]::Min(6, [int][Math]::Round($rms / 140.0)))
+    $meter = '[' + ('|' * $bars) + ('.' * (6 - $bars)) + ']'
+    $devName = [string]$script:audioEngine.ActiveDeviceName
+    if ($devName.Length -gt 20) { $devName = $devName.Substring(0, 20) }
+    $devTag = if ($devName) { " $devName" } else { '' }
     if ($script:audioEngine.IsSpeaking) {
-      $script:hudPill.SetStatusText("Hearing speech ($ringCnt ring, Mic:$($script:micHealthState))...")
+      $script:hudPill.SetStatusText("Hearing $meter$devTag ($($script:hotkeyPreset))")
+    } else {
+      $script:hudPill.SetStatusText("Listening $meter$devTag ($($script:hotkeyPreset))")
     }
     return
   }

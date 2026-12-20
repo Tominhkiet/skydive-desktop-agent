@@ -163,6 +163,30 @@ public sealed class RateConverter {
     if (frames <= 0) return;
 
     if (isFloat && bitsPerSample == 32) {
+      if (_inChannels == 2 && frames >= 8) {
+        double sqL = 0.0, sqR = 0.0, sqMid = 0.0;
+        for (int f = 0; f < frames; f++) {
+          int off = f * stride;
+          float l = BitConverter.ToSingle(data, off);
+          float r = BitConverter.ToSingle(data, off + 4);
+          float m = (l + r) * 0.5f;
+          sqL += l * l;
+          sqR += r * r;
+          sqMid += m * m;
+        }
+        double maxSide = sqL >= sqR ? sqL : sqR;
+        int pickMode = (sqMid >= maxSide * 0.72) ? 0 : (sqL >= sqR ? 1 : 2);
+        for (int f = 0; f < frames; f++) {
+          int off = f * stride;
+          float l = BitConverter.ToSingle(data, off);
+          float r = BitConverter.ToSingle(data, off + 4);
+          float mono = (pickMode == 0) ? ((l + r) * 0.5f) : (pickMode == 1 ? l : r);
+          if (mono > 1.0f) mono = 1.0f;
+          else if (mono < -1.0f) mono = -1.0f;
+          PushMonoSample((int)Math.Round(mono * 32767.0f), onFrame);
+        }
+        return;
+      }
       float invCh = 1.0f / (float)_inChannels;
       for (int f = 0; f < frames; f++) {
         float sum = 0.0f;
@@ -179,6 +203,28 @@ public sealed class RateConverter {
     }
 
     if (bitsPerSample == 16) {
+      if (_inChannels == 2 && frames >= 8) {
+        double sqL = 0.0, sqR = 0.0, sqMid = 0.0;
+        for (int f = 0; f < frames; f++) {
+          int off = f * stride;
+          int l = BitConverter.ToInt16(data, off);
+          int r = BitConverter.ToInt16(data, off + 2);
+          int m = (l + r) >> 1;
+          sqL += (double)l * l;
+          sqR += (double)r * r;
+          sqMid += (double)m * m;
+        }
+        double maxSide = sqL >= sqR ? sqL : sqR;
+        int pickMode = (sqMid >= maxSide * 0.72) ? 0 : (sqL >= sqR ? 1 : 2);
+        for (int f = 0; f < frames; f++) {
+          int off = f * stride;
+          int l = BitConverter.ToInt16(data, off);
+          int r = BitConverter.ToInt16(data, off + 2);
+          int mono = (pickMode == 0) ? ((l + r) >> 1) : (pickMode == 1 ? l : r);
+          PushMonoSample(mono, onFrame);
+        }
+        return;
+      }
       for (int f = 0; f < frames; f++) {
         long sum = 0;
         int off = f * stride;
@@ -245,12 +291,13 @@ public enum VoiceGateEventKind {
 public sealed class VoiceGateVad {
   public const int BlockMs = 20;
   public const int BlockSamples = 320;
-  public const double FloorMin = 160.0;
-  public const double FloorMax = 512.0;
-  public const double AlphaUp = 0.40;
-  public const double AlphaDown = 0.05;
-  public const double OnsetMultiplier = 3.0;
-  public const double SustainMultiplier = 2.0;
+  public const double FloorMin = 85.0;
+  public const double FloorMax = 450.0;
+  public const double MinOnsetRms = 190.0;
+  public const double AlphaUp = 0.35;
+  public const double AlphaDown = 0.06;
+  public const double OnsetMultiplier = 2.35;
+  public const double SustainMultiplier = 1.60;
   public const int OnsetBlocksRequired = 2;
   public const int MinSpeechMs = 100;
   public const int PreRollBlocks = 6;
@@ -263,7 +310,7 @@ public sealed class VoiceGateVad {
   private readonly List<short[]> _utteranceBlocks = new List<short[]>();
   private readonly List<short[]> _onsetPending = new List<short[]>();
 
-  private double _noiseFloor = 200.0;
+  private double _noiseFloor = 135.0;
   private double _currentRms = 0.0;
   private double _peakRms = 0.0;
   private bool _inSpeech = false;
@@ -347,8 +394,8 @@ public sealed class VoiceGateVad {
     double rms = ComputeZeroTrimmedRms(block20ms);
     _currentRms = rms;
 
-    double onsetThresh = _noiseFloor * OnsetMultiplier;
-    double sustainThresh = _noiseFloor * SustainMultiplier;
+    double onsetThresh = Math.Max(MinOnsetRms, _noiseFloor * OnsetMultiplier);
+    double sustainThresh = Math.Max(MinOnsetRms * 0.72, _noiseFloor * SustainMultiplier);
 
     if (!_inSpeech) {
       if (rms >= onsetThresh) {
@@ -920,6 +967,8 @@ public sealed class SkydiveAudioEngine : IDisposable {
   private int _disposed = 0;
   private string _healthState = "Healthy";
   private string _preferredDevice = null;
+  private string _activeDeviceName = "";
+  private int _deviceRotateIndex = 0;
 
   public event Action<byte[], double, bool> OnVoiceSegmentReady;
   public event Action<string> OnEmergencyStop;
@@ -928,6 +977,10 @@ public sealed class SkydiveAudioEngine : IDisposable {
 
   public string HealthState {
     get { lock (_stateLock) { return _healthState; } }
+  }
+
+  public string ActiveDeviceName {
+    get { lock (_stateLock) { return _activeDeviceName; } }
   }
 
   public bool IsListening {
@@ -959,9 +1012,9 @@ public sealed class SkydiveAudioEngine : IDisposable {
     _clapDetector.OnClapEmergencyStop += delegate(string reason) {
       Action<string> h = OnEmergencyStop;
       if (h != null) {
-        ThreadPool.QueueUserWorkItem(delegate(object st) {
-          try { h((string)st); } catch {}
-        }, reason);
+        Action<string> capH = h;
+        string capR = reason;
+        SkydiveExecutionState.DispatchToUi(delegate() { capH(capR); });
       }
     };
   }
@@ -977,7 +1030,9 @@ public sealed class SkydiveAudioEngine : IDisposable {
     if (changed) {
       Action<string> h = OnHealthStateChanged;
       if (h != null) {
-        try { h(state); } catch {}
+        Action<string> capH = h;
+        string capS = state;
+        SkydiveExecutionState.DispatchToUi(delegate() { capH(capS); });
       }
     }
   }
@@ -1195,21 +1250,19 @@ public sealed class SkydiveAudioEngine : IDisposable {
     if (fireResumed) {
       Action<string> rh = OnSpeechResumed;
       if (rh != null) {
-        ThreadPool.QueueUserWorkItem(delegate(object st) {
-          try { rh((string)st); } catch {}
-        }, "speech_resumed");
+        Action<string> capRh = rh;
+        SkydiveExecutionState.DispatchToUi(delegate() { capRh("speech_resumed"); });
       }
     }
 
     if (emitWav != null && emitWav.Length > 44) {
       Action<byte[], double, bool> vh = OnVoiceSegmentReady;
       if (vh != null) {
+        Action<byte[], double, bool> capVh = vh;
         byte[] w = emitWav;
         double sec = emitSec;
         bool sp = emitSpec;
-        ThreadPool.QueueUserWorkItem(delegate(object st) {
-          try { vh(w, sec, sp); } catch {}
-        });
+        SkydiveExecutionState.DispatchToUi(delegate() { capVh(w, sec, sp); });
       }
     }
   }
@@ -1249,10 +1302,11 @@ public sealed class SkydiveAudioEngine : IDisposable {
     }
   }
 
-  private IMMDevice ResolveWasapiDevice(IMMDeviceEnumerator enumerator) {
+  private IMMDevice ResolveWasapiDevice(IMMDeviceEnumerator enumerator, out string resolvedName) {
+    resolvedName = "";
     IMMDevice dev = null;
     string pref = _preferredDevice;
-    if (!string.IsNullOrEmpty(pref)) {
+    if (!string.IsNullOrEmpty(pref) && !string.Equals(pref, "auto", StringComparison.OrdinalIgnoreCase)) {
       IMMDeviceCollection col = null;
       try {
         if (enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, out col) == 0 && col != null) {
@@ -1268,6 +1322,7 @@ public sealed class SkydiveAudioEngine : IDisposable {
                   string.Equals(id, pref, StringComparison.OrdinalIgnoreCase) ||
                   (name != null && name.IndexOf(pref, StringComparison.OrdinalIgnoreCase) >= 0)) {
                 dev = cand;
+                resolvedName = name;
                 break;
               }
               Marshal.ReleaseComObject(cand);
@@ -1277,13 +1332,74 @@ public sealed class SkydiveAudioEngine : IDisposable {
       } finally {
         if (col != null) { try { Marshal.ReleaseComObject(col); } catch {} }
       }
+      if (dev != null) return dev;
     }
 
-    if (dev == null) {
-      if (enumerator.GetDefaultAudioEndpoint(eCapture, eConsole, out dev) != 0 || dev == null) {
-        enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications, out dev);
+    // Build deduplicated priority candidate list:
+    // 1. Default Communications endpoint (Bluetooth/USB Headsets live here on Windows!)
+    // 2. Default Console endpoint
+    // 3. Remaining active capture endpoints
+    List<string> orderedIds = new List<string>();
+    IMMDevice commDev = null;
+    try {
+      if (enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications, out commDev) == 0 && commDev != null) {
+        string id;
+        if (commDev.GetId(out id) == 0 && !string.IsNullOrEmpty(id)) orderedIds.Add(id);
+      }
+    } catch {} finally {
+      if (commDev != null) { try { Marshal.ReleaseComObject(commDev); } catch {} }
+    }
+
+    IMMDevice conDev = null;
+    try {
+      if (enumerator.GetDefaultAudioEndpoint(eCapture, eConsole, out conDev) == 0 && conDev != null) {
+        string id;
+        if (conDev.GetId(out id) == 0 && !string.IsNullOrEmpty(id) && !orderedIds.Contains(id)) orderedIds.Add(id);
+      }
+    } catch {} finally {
+      if (conDev != null) { try { Marshal.ReleaseComObject(conDev); } catch {} }
+    }
+
+    IMMDeviceCollection allCol = null;
+    try {
+      if (enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, out allCol) == 0 && allCol != null) {
+        uint cnt = 0;
+        allCol.GetCount(out cnt);
+        for (uint i = 0; i < cnt; i++) {
+          IMMDevice cand = null;
+          try {
+            if (allCol.Item(i, out cand) == 0 && cand != null) {
+              string id;
+              if (cand.GetId(out id) == 0 && !string.IsNullOrEmpty(id) && !orderedIds.Contains(id)) {
+                orderedIds.Add(id);
+              }
+            }
+          } finally {
+            if (cand != null) { try { Marshal.ReleaseComObject(cand); } catch {} }
+          }
+        }
+      }
+    } catch {} finally {
+      if (allCol != null) { try { Marshal.ReleaseComObject(allCol); } catch {} }
+    }
+
+    if (orderedIds.Count > 0) {
+      int idx = _deviceRotateIndex % orderedIds.Count;
+      if (idx < 0) idx = 0;
+      for (int k = 0; k < orderedIds.Count; k++) {
+        string tryId = orderedIds[(idx + k) % orderedIds.Count];
+        IMMDevice picked = null;
+        if (enumerator.GetDevice(tryId, out picked) == 0 && picked != null) {
+          resolvedName = ReadDeviceFriendlyName(picked);
+          return picked;
+        }
       }
     }
+
+    if (enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications, out dev) != 0 || dev == null) {
+      enumerator.GetDefaultAudioEndpoint(eCapture, eConsole, out dev);
+    }
+    if (dev != null) resolvedName = ReadDeviceFriendlyName(dev);
     return dev;
   }
 
@@ -1301,8 +1417,10 @@ public sealed class SkydiveAudioEngine : IDisposable {
       enumerator = (IMMDeviceEnumerator)Activator.CreateInstance(enumType);
       if (enumerator == null) return false;
 
-      device = ResolveWasapiDevice(enumerator);
+      string devName;
+      device = ResolveWasapiDevice(enumerator, out devName);
       if (device == null) return false;
+      lock (_stateLock) { _activeDeviceName = devName ?? ""; }
 
       Guid iidClient = IID_IAudioClient;
       object objClient;
@@ -1368,6 +1486,8 @@ public sealed class SkydiveAudioEngine : IDisposable {
       byte[] scratch = new byte[Math.Max(4096, blockAlign * 2048)];
       Stopwatch watchdog = Stopwatch.StartNew();
       bool receivedFirstPacket = false;
+      bool sawNonZeroSignal = false;
+      int zeroFramesSinceStart = 0;
       WaitHandle[] handles = new WaitHandle[] { stopSig, sampleReadyEvent };
 
       while (IsListening) {
@@ -1413,11 +1533,31 @@ public sealed class SkydiveAudioEngine : IDisposable {
                   receivedFirstPacket = true;
                   SetHealthState("Healthy");
                 }
+                if (!sawNonZeroSignal) {
+                  int peak = 0;
+                  for (int pi = 0; pi < f20.Length; pi++) {
+                    int a = Math.Abs((int)f20[pi]);
+                    if (a > peak) peak = a;
+                  }
+                  if (peak >= 4) {
+                    sawNonZeroSignal = true;
+                  } else {
+                    zeroFramesSinceStart++;
+                  }
+                }
                 HandleFrame20ms(f20);
               });
             }
           } finally {
             captureClient.ReleaseBuffer(numFrames);
+          }
+
+          // Auto-rotate away from unplugged/dead digital-zero mic jacks (after ~800ms = 40 x 20ms zero blocks)
+          if (!sawNonZeroSignal && zeroFramesSinceStart >= 40 && string.IsNullOrEmpty(_preferredDevice)) {
+            _deviceRotateIndex++;
+            SetHealthState("Recovering");
+            try { audioClient.Stop(); } catch {}
+            return false;
           }
 
           hrNext = captureClient.GetNextPacketSize(out packetFrames);
@@ -3092,6 +3232,12 @@ public sealed class SkydiveHotkeyWindow : NativeWindow, IDisposable {
     return PostMessageW(this.Handle, WM_APP_ACTION, IntPtr.Zero, IntPtr.Zero);
   }
 
+  public void AttachAsGlobalUiDispatcher() {
+    SkydiveExecutionState.SetUiDispatcher(delegate(Action a) {
+      this.PostToUiThread(a);
+    });
+  }
+
   protected override void WndProc(ref Message m) {
     if (m.Msg == WM_HOTKEY) {
       int id = m.WParam.ToInt32();
@@ -3126,6 +3272,7 @@ public sealed class SkydiveHotkeyWindow : NativeWindow, IDisposable {
   public void Dispose() {
     if (_disposed) return;
     _disposed = true;
+    SkydiveExecutionState.SetUiDispatcher(null);
     UnregisterAllHotKeys();
     if (this.Handle != IntPtr.Zero) {
       try { this.DestroyHandle(); } catch {}

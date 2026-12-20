@@ -20,8 +20,29 @@ public static class SkydiveExecutionState {
   private static int _isRunning = 0;
   private static string _lastInterruptReason = "";
   private static readonly object _reasonLock = new object();
+  private static Action<Action> _uiDispatcher = null;
 
   public static event Action<long, string> OnInterrupted;
+
+  public static void SetUiDispatcher(Action<Action> dispatcher) {
+    _uiDispatcher = dispatcher;
+  }
+
+  public static void DispatchToUi(Action action) {
+    if (action == null) return;
+    Action<Action> disp = _uiDispatcher;
+    if (disp != null) {
+      try {
+        disp(action);
+        return;
+      } catch {
+      }
+    }
+    try {
+      action();
+    } catch {
+    }
+  }
 
   public static long CurrentEpoch {
     get { return Interlocked.Read(ref _epoch); }
@@ -57,10 +78,12 @@ public static class SkydiveExecutionState {
       for (int i = 0; i < list.Length; i++) {
         Action<long, string> sub = list[i] as Action<long, string>;
         if (sub != null) {
-          try {
-            sub(nextEpoch, cleanReason);
-          } catch {
-          }
+          Action<long, string> capSub = sub;
+          long capEpoch = nextEpoch;
+          string capReason = cleanReason;
+          DispatchToUi(delegate() {
+            capSub(capEpoch, capReason);
+          });
         }
       }
     }
@@ -2834,8 +2857,9 @@ public sealed class SkydiveInputEngine : IDisposable {
             if (info.vkCode == 0x0Du && ((GetAsyncKeyState(0x11) & 0x8000) != 0)) {
               Action approve = OnPhysicalCtrlEnter;
               if (approve != null) {
-                ThreadPool.QueueUserWorkItem(delegate(object st) {
-                  try { approve(); } catch { }
+                Action capApprove = approve;
+                SkydiveExecutionState.DispatchToUi(delegate() {
+                  capApprove();
                 });
               }
             } else if (SkydiveExecutionState.IsRunning) {
@@ -2859,7 +2883,11 @@ public sealed class SkydiveInputEngine : IDisposable {
     ThreadPool.QueueUserWorkItem(delegate(object state) {
       SkydiveActionExecResult result = ExecuteActionPlanSyncInternal(actions, expectedEpoch, vision);
       if (onDone != null) {
-        try { onDone(result); } catch { }
+        Action<SkydiveActionExecResult> capDone = onDone;
+        SkydiveActionExecResult capRes = result;
+        SkydiveExecutionState.DispatchToUi(delegate() {
+          capDone(capRes);
+        });
       }
     });
   }
