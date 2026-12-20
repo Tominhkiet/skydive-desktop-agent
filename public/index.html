@@ -6,18 +6,19 @@
   <title>Skydive Desktop Agent</title>
   <style>
     :root {
-      --bg: #f6f7f4;
-      --surface: #ffffff;
-      --surface-alt: #eef2ed;
-      --border: #d5ddd4;
-      --text: #14221c;
-      --muted: #55695f;
-      --accent: #0f766e;
-      --accent-strong: #115e59;
-      --accent-soft: #d1fae5;
-      --warn: #b45309;
-      --warn-soft: #fef3c7;
-      --danger: #b91c1c;
+      --bg: #0b1116;
+      --surface: #121a22;
+      --surface-alt: #18232d;
+      --border: #253443;
+      --text: #e6edf3;
+      --muted: #8fa3b4;
+      --accent: #14b8a6;
+      --accent-strong: #0d9488;
+      --accent-soft: rgba(20, 184, 166, 0.14);
+      --warn: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.16);
+      --danger: #f87171;
+      --danger-soft: rgba(239, 68, 68, 0.16);
       --radius: 12px;
     }
     * { box-sizing: border-box; }
@@ -29,9 +30,9 @@
       line-height: 1.5;
     }
     .wrap {
-      max-width: 980px;
+      max-width: 1080px;
       margin: 0 auto;
-      padding: 28px 20px 56px;
+      padding: 26px 20px 56px;
     }
     header {
       display: flex;
@@ -40,6 +41,8 @@
       justify-content: space-between;
       gap: 14px;
       margin-bottom: 22px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
     }
     .brand h1 {
       margin: 0;
@@ -48,24 +51,42 @@
     }
     .brand p {
       margin: 4px 0 0;
-      font-size: 0.9rem;
+      font-size: 0.88rem;
       color: var(--muted);
+    }
+    .header-badges {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
     }
     .badge {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 6px 13px;
+      padding: 6px 12px;
       border-radius: 999px;
-      font-size: 0.8rem;
+      font-size: 0.78rem;
       font-weight: 700;
       letter-spacing: 0.03em;
       background: var(--accent-soft);
-      color: var(--accent-strong);
+      color: var(--accent);
+      border: 1px solid rgba(20, 184, 166, 0.28);
     }
     .badge.warn {
       background: var(--warn-soft);
       color: var(--warn);
+      border-color: rgba(245, 158, 11, 0.32);
+    }
+    .badge.danger {
+      background: var(--danger-soft);
+      color: var(--danger);
+      border-color: rgba(239, 68, 68, 0.35);
+    }
+    .badge.neutral {
+      background: var(--surface-alt);
+      color: var(--muted);
+      border-color: var(--border);
     }
     .grid {
       display: grid;
@@ -79,42 +100,50 @@
       border-radius: var(--radius);
       padding: 20px;
     }
-    @media (min-width: 820px) {
+    @media (min-width: 860px) {
       .card.half { grid-column: span 6; }
     }
     .card h2 {
       margin: 0 0 6px;
-      font-size: 1.05rem;
+      font-size: 1.03rem;
+      letter-spacing: -0.01em;
     }
     .card p.sub {
       margin: 0 0 16px;
-      font-size: 0.86rem;
+      font-size: 0.84rem;
       color: var(--muted);
     }
     .field-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
       gap: 12px;
     }
     label.field {
       display: flex;
       flex-direction: column;
       gap: 5px;
-      font-size: 0.83rem;
+      font-size: 0.8rem;
       font-weight: 600;
       color: var(--muted);
     }
-    input[type="text"], input[type="password"], select {
+    input[type="text"], input[type="password"], input[type="number"], select, textarea {
       width: 100%;
       padding: 9px 11px;
       border: 1px solid var(--border);
       border-radius: 8px;
       font: inherit;
-      font-size: 0.9rem;
+      font-size: 0.88rem;
       color: var(--text);
-      background: #fff;
+      background: var(--bg);
     }
-    input:focus, select:focus {
+    textarea {
+      min-height: 140px;
+      resize: vertical;
+      font-family: Consolas, "Cascadia Code", monospace;
+      font-size: 0.84rem;
+      line-height: 1.45;
+    }
+    input:focus, select:focus, textarea:focus {
       outline: 2px solid var(--accent);
       border-color: transparent;
     }
@@ -122,98 +151,143 @@
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 12px;
+      gap: 10px;
       margin-top: 14px;
+    }
+    .space-between {
+      justify-content: space-between;
     }
     label.check {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      font-size: 0.88rem;
+      font-size: 0.86rem;
       font-weight: 600;
+      color: var(--text);
       cursor: pointer;
     }
     button {
-      padding: 9px 16px;
+      padding: 8px 14px;
       border-radius: 8px;
       border: 1px solid var(--border);
       background: var(--surface-alt);
       color: var(--text);
       font: inherit;
-      font-size: 0.88rem;
+      font-size: 0.85rem;
       font-weight: 600;
       cursor: pointer;
     }
+    button:hover:not(:disabled) { border-color: var(--accent); }
     button.primary {
       background: var(--accent);
       border-color: var(--accent);
-      color: #fff;
+      color: #06211e;
     }
-    button.primary:hover { background: var(--accent-strong); }
-    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    button.primary:hover:not(:disabled) { background: var(--accent-strong); color: #fff; }
+    button.danger {
+      background: var(--danger-soft);
+      border-color: rgba(239, 68, 68, 0.4);
+      color: var(--danger);
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
     .notice {
-      margin-top: 14px;
+      margin-top: 12px;
       padding: 10px 13px;
       border-radius: 8px;
-      font-size: 0.86rem;
+      font-size: 0.84rem;
       background: var(--surface-alt);
+      border: 1px solid var(--border);
       color: var(--text);
     }
     .notice.err {
-      background: #fee2e2;
+      background: var(--danger-soft);
+      border-color: rgba(239, 68, 68, 0.4);
       color: var(--danger);
     }
     .kpis {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
       gap: 10px;
       margin-bottom: 14px;
     }
     .kpi {
       background: var(--surface-alt);
-      padding: 12px 14px;
+      border: 1px solid var(--border);
+      padding: 11px 13px;
       border-radius: 9px;
     }
     .kpi span {
       display: block;
-      font-size: 0.76rem;
+      font-size: 0.72rem;
       color: var(--muted);
       text-transform: uppercase;
       letter-spacing: 0.04em;
     }
     .kpi strong {
-      font-size: 1.2rem;
+      font-size: 1.15rem;
       font-variant-numeric: tabular-nums;
+      color: var(--text);
     }
     .turn-list {
       display: flex;
       flex-direction: column;
       gap: 10px;
-      max-height: 360px;
+      max-height: 320px;
       overflow-y: auto;
     }
     .turn {
-      padding: 12px 14px;
+      padding: 11px 13px;
       border: 1px solid var(--border);
       border-radius: 9px;
-      background: #fafbfa;
+      background: var(--bg);
     }
     .turn small {
       display: block;
       color: var(--muted);
-      font-size: 0.77rem;
+      font-size: 0.75rem;
       margin-bottom: 4px;
     }
     .turn .u { font-weight: 600; }
     .turn .a {
       margin-top: 5px;
-      color: var(--accent-strong);
-      font-size: 0.9rem;
+      color: var(--accent);
+      font-size: 0.88rem;
     }
     .empty {
       margin: 0;
       color: var(--muted);
-      font-size: 0.88rem;
+      font-size: 0.86rem;
+    }
+    .doctor-checks {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    pre.json-out {
+      margin: 12px 0 0;
+      padding: 12px;
+      border-radius: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-family: Consolas, "Cascadia Code", monospace;
+      font-size: 0.78rem;
+      max-height: 240px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .meta-line {
+      font-size: 0.8rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    code {
+      background: var(--surface-alt);
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 0.82rem;
     }
   </style>
 </head>
@@ -222,33 +296,59 @@
     <header>
       <div class="brand">
         <h1>Skydive Desktop Agent <small style="font-weight:500;color:var(--muted)">v__SKYDIVE_VERSION__</small></h1>
-        <p>24 FPS Native C# Zero-Copy Video Ring + Fast-Drop VAD 40ms + Zero-Hop STT + Multi-Action SSE Stream &amp; Autopilot 240 nhịp</p>
+        <p>Safety Gate v2 + ExecutionEpoch + 24 FPS Native C# DLL + WASAPI EchoGate + MCP Pipe IPC</p>
       </div>
-      <span id="providerBadge" class="badge">ĐANG KẾT NỐI...</span>
+      <div class="header-badges">
+        <span id="micHealthBadge" class="badge neutral">MIC: STANDBY</span>
+        <span id="providerBadge" class="badge">DANG KET NOI...</span>
+      </div>
     </header>
 
     <div class="grid">
       <section class="card half">
-        <h2>1. Phím tắt &amp; Chế độ hoạt động</h2>
-        <p class="sub">Bấm phím tắt toàn cục ở bất kỳ cửa sổ nào để bật/tắt phiên Live Skydive Agent.</p>
+        <h2>1. Phim tat, Safety Gate &amp; Dieu khien</h2>
+        <p class="sub">Chon che do an toan (standard / step_confirm / guide), toc do thao tac (pacing) va ngan sach phien.</p>
 
         <div class="field-grid">
+          <label class="field" for="executionMode">
+            <span>Execution Mode (Safety Gate)</span>
+            <select id="executionMode">
+              <option value="standard">standard (Chan destructive + xac nhan vat ly)</option>
+              <option value="step_confirm">step_confirm (Xac nhan moi thao tac)</option>
+              <option value="guide">guide (Chi huong dan, khong tiem input)</option>
+            </select>
+          </label>
+
+          <label class="field" for="pacing">
+            <span>Pacing (Toc do thuc thi)</span>
+            <select id="pacing">
+              <option value="fast">fast</option>
+              <option value="standard">standard</option>
+              <option value="calm">calm</option>
+            </select>
+          </label>
+
+          <label class="field" for="sessionBudgetUsd">
+            <span>Session Budget (USD)</span>
+            <input id="sessionBudgetUsd" type="number" min="0.05" max="1000" step="0.25" value="5.00">
+          </label>
+
           <label class="field" for="hotkeyPreset">
-            <span>Phím tắt kích hoạt (Global Hotkey)</span>
+            <span>Phim tat kich hoat (Global Hotkey)</span>
             <select id="hotkeyPreset">
-              <option value="F9">Phím F9 (Khuyên dùng)</option>
+              <option value="F9">Phim F9 (Khuyen dung)</option>
               <option value="Ctrl+Shift+Space">Ctrl + Shift + Space</option>
               <option value="Alt+Q">Alt + Q</option>
-              <option value="Alt+Backquote">Alt + ~ (Phím dưới Esc)</option>
+              <option value="Alt+Backquote">Alt + ~ (Phim duoi Esc)</option>
             </select>
           </label>
 
           <label class="field" for="voiceMode">
-            <span>Chế độ xử lý</span>
+            <span>Che do xu ly giong noi</span>
             <select id="voiceMode">
-              <option value="agent">Skydive Agent (Quay màn hình + Thao tác máy)</option>
-              <option value="paste">Dictate Paste (Dán chữ vào ô đang gõ)</option>
-              <option value="ask">Voice Q&amp;A (Hỏi đáp nhanh qua giọng nói)</option>
+              <option value="agent">Skydive Agent (Man hinh + Thao tac may)</option>
+              <option value="paste">Dictate Paste (Dan chu vao o dang go)</option>
+              <option value="ask">Voice Q&amp;A (Hoi dap nhanh qua giong noi)</option>
             </select>
           </label>
         </div>
@@ -256,45 +356,46 @@
         <div class="row">
           <label class="check" for="hotkeyEnabled">
             <input id="hotkeyEnabled" type="checkbox" checked>
-            <span>Bật phím tắt toàn cục trên khay hệ thống</span>
+            <span>Bat phim tat toan cuc</span>
           </label>
           <label class="check" for="voiceAutoEnter">
             <input id="voiceAutoEnter" type="checkbox">
-            <span>Tự nhấn Enter sau khi dán (chế độ Paste)</span>
+            <span>Tu nhan Enter sau khi dan (Paste)</span>
           </label>
+          <button type="button" id="interruptBtn" class="danger">Interrupt / Stop (Bump Epoch)</button>
         </div>
       </section>
 
       <section class="card half">
-        <h2>2. Nguồn Model (API Key hoặc Codex CLI)</h2>
-        <p class="sub">Hỗ trợ chuẩn OpenAI-compatible API hoặc dùng thẳng phiên đăng nhập <code>codex login</code> sẵn có.</p>
+        <h2>2. Nguon Model (API Key hoac Codex CLI)</h2>
+        <p class="sub">Ho tro OpenAI-compatible API (strict json_schema) hoac phien dang nhap <code>codex login</code>.</p>
 
         <div class="field-grid">
           <label class="field" for="provider">
-            <span>Chế độ kết nối Provider</span>
+            <span>Che do ket noi Provider</span>
             <select id="provider">
-              <option value="auto">Tự động (Ưu tiên API Key -> Codex CLI)</option>
+              <option value="auto">Tu dong (API Key -> Codex CLI)</option>
               <option value="openai-api">OpenAI-Compatible API (/v1)</option>
               <option value="codex-cli">Codex CLI OAuth (~/.codex/auth.json)</option>
             </select>
           </label>
 
           <label class="field" for="sttLanguage">
-            <span>Ngôn ngữ giọng nói (STT)</span>
+            <span>Ngon ngu giong noi (STT)</span>
             <select id="sttLanguage">
-              <option value="vi">Tiếng Việt (vi)</option>
+              <option value="vi">Tieng Viet (vi)</option>
               <option value="en">English (en)</option>
             </select>
           </label>
 
           <label class="field" for="openaiBaseUrl">
-            <span>API Base URL (khi dùng API)</span>
+            <span>API Base URL</span>
             <input id="openaiBaseUrl" type="text" placeholder="https://api.openai.com/v1">
           </label>
 
           <label class="field" for="openaiApiKey">
-            <span>API Key (lưu cục bộ, gitignored)</span>
-            <input id="openaiApiKey" type="password" placeholder="sk-... (để trống nếu dùng Codex CLI)">
+            <span>API Key (luu cuc bo, gitignored)</span>
+            <input id="openaiApiKey" type="password" placeholder="sk-... (de trong neu dung Codex CLI)">
           </label>
 
           <label class="field" for="openaiVisionModel">
@@ -309,46 +410,91 @@
         </div>
 
         <div class="row">
-          <button type="button" id="saveSettingsBtn" class="primary">Lưu cấu hình</button>
-          <span id="cliAuthHint" style="font-size:0.82rem;color:var(--muted)"></span>
+          <button type="button" id="saveSettingsBtn" class="primary">Luu cau hinh</button>
+          <span id="cliAuthHint" class="meta-line"></span>
         </div>
       </section>
 
       <section class="card">
-        <h2>3. Kiểm tra lệnh nhanh &amp; Lịch sử ngữ cảnh phiên</h2>
-        <p class="sub">Agent tự động nhớ mạch hội thoại liên tiếp giữa các câu nói để hiểu câu nối tiếp ("mở chưa?", "đọc thư đầu tiên", "mở lại đi").</p>
+        <h2>3. Telemetry, Chi phi &amp; Ngu canh phien</h2>
+        <p class="sub">Theo doi chi phi micro-USD, khung hinh bo qua (Passive Watch / Observe Dedup), ExecutionEpoch va so lan Safety Gate chan.</p>
 
         <div class="kpis">
           <div class="kpi">
-            <span>Tổng lượt đã chạy</span>
+            <span>Session Spend</span>
+            <strong id="kpiSpend">$0.0000</strong>
+          </div>
+          <div class="kpi">
+            <span>Frames Skipped</span>
+            <strong id="kpiFramesSkipped">0</strong>
+          </div>
+          <div class="kpi">
+            <span>Epoch</span>
+            <strong id="kpiEpoch">1</strong>
+          </div>
+          <div class="kpi">
+            <span>Safety Blocks</span>
+            <strong id="kpiSafetyBlocks">0</strong>
+          </div>
+          <div class="kpi">
+            <span>Tong luot</span>
             <strong id="kpiCount">0</strong>
           </div>
           <div class="kpi">
-            <span>Thời lượng giọng nói</span>
+            <span>Thoi luong audio</span>
             <strong id="kpiAudio">0.0s</strong>
           </div>
           <div class="kpi">
-            <span>Fast-Path / Stream sớm</span>
+            <span>Fast-Path / Early</span>
             <strong id="kpiFast">0 / 0</strong>
           </div>
           <div class="kpi">
-            <span>STT gối đầu / Autopilot</span>
-            <strong id="kpiContext">0 / 0 nhịp</strong>
+            <span>Speculative / Auto</span>
+            <strong id="kpiContext">0 / 0</strong>
           </div>
         </div>
 
-        <div class="row" style="margin-bottom:16px">
-          <input id="quickTextGoal" type="text" placeholder="Gõ thử lệnh để test nhanh (ví dụ: Mở YouTube tìm nhạc Lofi)..." style="flex:1;min-width:240px">
-          <button type="button" id="runQuickGoalBtn" class="primary">Test kế hoạch Agent</button>
-          <button type="button" id="webMicBtn">Thu âm thử trên Web</button>
-          <button type="button" id="clearSessionBtn">Xóa ngữ cảnh phiên</button>
+        <div class="row" style="margin-bottom:14px">
+          <input id="quickTextGoal" type="text" placeholder="Go thu lenh de test nhanh (vi du: Mo YouTube tim nhac Lofi)..." style="flex:1;min-width:240px">
+          <button type="button" id="runQuickGoalBtn" class="primary">Test ke hoach Agent</button>
+          <button type="button" id="webMicBtn">Thu am thu tren Web</button>
+          <button type="button" id="clearSessionBtn">Xoa ngu canh phien</button>
         </div>
 
         <div id="feedbackBox" class="notice" hidden></div>
 
         <div id="turnList" class="turn-list" style="margin-top:14px">
-          <p class="empty">Chưa có lượt hội thoại nào trong phiên này.</p>
+          <p class="empty">Chua co luot hoi thoai nao trong phien nay.</p>
         </div>
+      </section>
+
+      <section class="card half">
+        <h2>4. Persistent Memory (memory.md)</h2>
+        <p class="sub">Du lieu tham khao khong co quyen ghi de Safety Gate. Gioi han 1500 ky tu, tu dong chan secret (API key, Bearer, PEM, password=).</p>
+
+        <textarea id="memoryEditor" maxlength="1600" placeholder="Ghi chu ngu canh co dinh cho Agent (vi du: ten workspace, thoi quen lam viec)..."></textarea>
+
+        <div class="row space-between">
+          <div class="row" style="margin-top:0">
+            <button type="button" id="loadMemoryBtn">Load</button>
+            <button type="button" id="saveMemoryBtn" class="primary">Save</button>
+          </div>
+          <span id="memoryCharCount" class="meta-line">0 / 1500</span>
+        </div>
+        <div id="memoryNotice" class="notice" hidden></div>
+      </section>
+
+      <section class="card half">
+        <h2>5. Run Doctor Diagnostics</h2>
+        <p class="sub">Kiem tra Node.js, .NET csc.exe / SkydiveNative.dll, health server, kha nang ket noi Provider va Python sidecars.</p>
+
+        <div class="row" style="margin-top:0">
+          <button type="button" id="runDoctorBtn" class="primary">Run Doctor</button>
+          <span id="doctorSummary" class="meta-line">Nhan Run Doctor de kiem tra he thong.</span>
+        </div>
+
+        <div id="doctorBadges" class="doctor-checks"></div>
+        <pre id="doctorJson" class="json-out" hidden></pre>
       </section>
     </div>
   </div>
@@ -358,6 +504,7 @@
     const $ = id => document.getElementById(id);
     let latestState = null;
     let formDirty = false;
+    let memoryRevision = undefined;
     let webRec = null;
     let webStream = null;
     let webChunks = [];
@@ -370,6 +517,26 @@
       box.className = isErr ? 'notice err' : 'notice';
     }
 
+    function showMemoryNotice(text, isErr = false) {
+      const box = $('memoryNotice');
+      box.hidden = !text;
+      box.textContent = text || '';
+      box.className = isErr ? 'notice err' : 'notice';
+    }
+
+    async function apiGet(path) {
+      const r = await fetch(path, {
+        method: 'GET',
+        headers: {
+          'X-Skydive-Token': TOKEN,
+          'Accept': 'application/json',
+        },
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+      return data;
+    }
+
     async function apiPost(path, body, contentType = 'application/json') {
       const r = await fetch(path, {
         method: 'POST',
@@ -380,8 +547,20 @@
         body: contentType === 'application/json' ? JSON.stringify(body) : body,
       });
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+      if (!r.ok) {
+        const err = new Error(data.error || ('HTTP ' + r.status));
+        err.status = r.status;
+        err.data = data;
+        throw err;
+      }
       return data;
+    }
+
+    function updateMemoryCharCount() {
+      const len = $('memoryEditor').value.length;
+      const el = $('memoryCharCount');
+      el.textContent = len + ' / 1500';
+      el.style.color = len > 1500 ? 'var(--danger)' : 'var(--muted)';
     }
 
     function render(st) {
@@ -390,18 +569,34 @@
       const badge = $('providerBadge');
       if (p.ready) {
         const modeName = p.resolved === 'openai-api' ? ('API: ' + p.openaiVisionModel) : ('CODEX CLI: ' + p.codexCliModel);
-        badge.textContent = 'SẴN SÀNG | ' + modeName + ' | PHÍM ' + (st.hotkeyPreset || 'F9').toUpperCase();
+        badge.textContent = 'SAN SANG | ' + modeName + ' | ' + (st.hotkeyPreset || 'F9').toUpperCase();
         badge.className = 'badge';
       } else {
-        badge.textContent = 'CHƯA CÓ API KEY HOẶC CODEX LOGIN';
+        badge.textContent = 'CHUA CO API KEY HOAC CODEX LOGIN';
         badge.className = 'badge warn';
       }
 
+      const mh = String(st.micHealth || 'standby').toUpperCase();
+      const micBadge = $('micHealthBadge');
+      micBadge.textContent = 'MIC: ' + mh + (st.micHealthDetail ? (' (' + st.micHealthDetail + ')') : '');
+      if (mh === 'OK' || mh === 'HEALTHY' || mh === 'READY' || mh === 'ACTIVE') {
+        micBadge.className = 'badge';
+      } else if (mh === 'DEGRADED' || mh === 'RECONNECTING' || mh === 'WARN') {
+        micBadge.className = 'badge warn';
+      } else if (mh === 'ERROR' || mh === 'FAILED' || mh === 'MUTED') {
+        micBadge.className = 'badge danger';
+      } else {
+        micBadge.className = 'badge neutral';
+      }
+
       $('cliAuthHint').textContent = p.hasCodexCli
-        ? 'Đã phát hiện phiên đăng nhập Codex CLI (~/.codex/auth.json).'
-        : 'Chưa thấy ~/.codex/auth.json (hãy nhập API Key hoặc chạy codex login).';
+        ? 'Da phat hien phien dang nhap Codex CLI (~/.codex/auth.json).'
+        : 'Chua thay ~/.codex/auth.json (hay nhap API Key hoac chay codex login).';
 
       if (!formDirty) {
+        $('executionMode').value = st.executionMode || 'standard';
+        $('pacing').value = st.pacing || 'standard';
+        $('sessionBudgetUsd').value = Number(st.sessionBudgetUsd ?? 5).toFixed(2);
         $('hotkeyPreset').value = st.hotkeyPreset || 'F9';
         $('voiceMode').value = st.voiceMode || 'agent';
         $('hotkeyEnabled').checked = st.hotkeyEnabled !== false;
@@ -416,15 +611,25 @@
       }
 
       const s = st.stats || {};
+      const tel = st.telemetry || {};
+      const meter = tel.meter || {};
+      const metrics = tel.metrics || {};
+
+      const spend = Number(meter.totalUsd || 0);
+      const budget = Number(meter.maxSessionUsd || st.sessionBudgetUsd || 5);
+      $('kpiSpend').textContent = '$' + spend.toFixed(4) + ' / $' + budget.toFixed(2);
+      $('kpiFramesSkipped').textContent = String(metrics.frames_skipped || 0);
+      $('kpiEpoch').textContent = String(st.executionEpoch || s.executionEpoch || 1);
+      $('kpiSafetyBlocks').textContent = String(s.safetyBlocks || 0);
       $('kpiCount').textContent = String(s.totalCount || 0);
       $('kpiAudio').textContent = (s.totalAudioSec || 0) + 's';
       $('kpiFast').textContent = String(s.fastPathHits || 0) + ' / ' + String(s.earlyStreamActions || 0);
-      $('kpiContext').textContent = String(s.speculativeHits || 0) + ' / ' + String(s.continuousSteps || 0) + ' nhịp';
+      $('kpiContext').textContent = String(s.speculativeHits || 0) + ' / ' + String(s.continuousSteps || 0);
 
       const list = $('turnList');
       const items = s.recentItems || [];
       if (!items.length) {
-        list.innerHTML = '<p class="empty">Chưa có lượt hội thoại nào trong phiên này.</p>';
+        list.innerHTML = '<p class="empty">Chua co luot hoi thoai nao trong phien nay.</p>';
       } else {
         list.replaceChildren(...items.map(it => {
           const div = document.createElement('div');
@@ -432,13 +637,13 @@
           const sm = document.createElement('small');
           sm.textContent = [
             (it.mode || 'agent').toUpperCase(),
-            it.audioSec ? (it.audioSec + 's thu âm') : 'Text',
+            it.audioSec ? (it.audioSec + 's thu am') : 'Text',
             (it.durationMs || 0) + 'ms',
             new Date(it.at).toLocaleTimeString('vi-VN'),
           ].join(' - ');
           const u = document.createElement('div');
           u.className = 'u';
-          u.textContent = 'Người dùng: ' + (it.text || '');
+          u.textContent = 'Nguoi dung: ' + (it.text || '');
           div.append(sm, u);
           if (it.reply) {
             const a = document.createElement('div');
@@ -451,13 +656,14 @@
       }
     }
 
-    for (const id of ['provider', 'sttLanguage', 'openaiBaseUrl', 'openaiApiKey', 'openaiVisionModel', 'codexCliModel']) {
+    for (const id of ['provider', 'sttLanguage', 'openaiBaseUrl', 'openaiApiKey', 'openaiVisionModel', 'codexCliModel', 'sessionBudgetUsd']) {
       $(id).addEventListener('input', () => { formDirty = true; });
     }
 
     async function pushQuickPref(patch, msgText) {
       try {
         const next = await apiPost('/api/settings', patch);
+        formDirty = false;
         render(next);
         showNotice(msgText);
       } catch (err) {
@@ -465,10 +671,18 @@
       }
     }
 
-    $('hotkeyPreset').onchange = e => pushQuickPref({ hotkeyPreset: e.target.value }, 'Đã đổi phím tắt sang ' + e.target.value + '.');
-    $('voiceMode').onchange = e => pushQuickPref({ voiceMode: e.target.value }, 'Đã đổi chế độ xử lý sang ' + e.target.value + '.');
-    $('hotkeyEnabled').onchange = e => pushQuickPref({ hotkeyEnabled: e.target.checked }, e.target.checked ? 'Đã bật phím tắt toàn cục.' : 'Đã tắt phím tắt toàn cục.');
-    $('voiceAutoEnter').onchange = e => pushQuickPref({ voiceAutoEnter: e.target.checked }, 'Đã cập nhật tùy chọn tự nhấn Enter.');
+    $('executionMode').onchange = e => pushQuickPref({ executionMode: e.target.value }, 'Da doi Execution Mode sang ' + e.target.value + '.');
+    $('pacing').onchange = e => pushQuickPref({ pacing: e.target.value }, 'Da doi Pacing sang ' + e.target.value + '.');
+    $('sessionBudgetUsd').onchange = e => {
+      const val = Number(e.target.value);
+      if (Number.isFinite(val) && val >= 0.05) {
+        pushQuickPref({ sessionBudgetUsd: val }, 'Da cap nhat Session Budget sang $' + val.toFixed(2) + '.');
+      }
+    };
+    $('hotkeyPreset').onchange = e => pushQuickPref({ hotkeyPreset: e.target.value }, 'Da doi phim tat sang ' + e.target.value + '.');
+    $('voiceMode').onchange = e => pushQuickPref({ voiceMode: e.target.value }, 'Da doi che do xu ly sang ' + e.target.value + '.');
+    $('hotkeyEnabled').onchange = e => pushQuickPref({ hotkeyEnabled: e.target.checked }, e.target.checked ? 'Da bat phim tat toan cuc.' : 'Da tat phim tat toan cuc.');
+    $('voiceAutoEnter').onchange = e => pushQuickPref({ voiceAutoEnter: e.target.checked }, 'Da cap nhat tuy chon tu nhan Enter.');
 
     $('saveSettingsBtn').onclick = async () => {
       try {
@@ -479,10 +693,22 @@
           openaiApiKey: $('openaiApiKey').value,
           openaiVisionModel: $('openaiVisionModel').value,
           codexCliModel: $('codexCliModel').value,
+          executionMode: $('executionMode').value,
+          pacing: $('pacing').value,
+          sessionBudgetUsd: Number($('sessionBudgetUsd').value) || 5,
         });
         formDirty = false;
         render(next);
-        showNotice('Đã lưu cấu hình Provider thành công.');
+        showNotice('Da luu cau hinh thanh cong.');
+      } catch (err) {
+        showNotice(err.message, true);
+      }
+    };
+
+    $('interruptBtn').onclick = async () => {
+      try {
+        const res = await apiPost('/api/session/interrupt', { reason: 'ui_interrupt_button' });
+        showNotice('Da ngat phien (Epoch -> ' + res.executionEpoch + ', aborted=' + res.abortedCount + ').');
       } catch (err) {
         showNotice(err.message, true);
       }
@@ -492,7 +718,7 @@
       try {
         const next = await apiPost('/api/session/clear', {});
         render(next);
-        showNotice('Đã xóa bộ nhớ ngữ cảnh phiên.');
+        showNotice('Da xoa bo nho ngu canh phien (van giu retiredBase budget).');
       } catch (err) {
         showNotice(err.message, true);
       }
@@ -503,15 +729,75 @@
       if (!goal) return;
       $('runQuickGoalBtn').disabled = true;
       try {
-        const plan = await apiPost('/api/voice/agent-step', { goal, step: 1, maxSteps: 6, frames: [] });
-        const actDesc = (plan.actions || []).map(a => a.kind + '(' + (a.kind === 'click_id' ? ('#' + a.num) : (a.arg || (a.x + ',' + a.y))) + ')').join(', ') || 'không thao tác chuột/phím';
+        const epoch = latestState?.executionEpoch;
+        const plan = await apiPost('/api/voice/agent-step', { goal, step: 1, maxSteps: 6, epoch, frames: [] });
+        const actDesc = (plan.actions || []).map(a => a.kind + '(' + (a.kind === 'click_id' ? ('#' + a.num) : (a.arg || (a.x + ',' + a.y))) + ')').join(', ') || 'khong thao tac chuot/phim';
         const sgDesc = (plan.subgoals || []).length ? (' | Subgoals: ' + plan.subgoals.map(g => (g.done ? '[OK] ' : '[..] ') + g.title).join(' -> ')) : '';
-        showNotice('Kế hoạch trả về (' + plan.durationMs + 'ms): ' + plan.reply + ' | Actions: [' + actDesc + ']' + sgDesc);
+        const confirmDesc = plan.requiresConfirm ? (' | CONFIRM REQUIRED (' + plan.presentationId + '): ' + plan.reason) : '';
+        showNotice('Ke hoach tra ve (' + plan.durationMs + 'ms): ' + plan.reply + ' | Actions: [' + actDesc + ']' + sgDesc + confirmDesc);
         $('quickTextGoal').value = '';
       } catch (err) {
         showNotice(err.message, true);
       } finally {
         $('runQuickGoalBtn').disabled = false;
+      }
+    };
+
+    $('memoryEditor').addEventListener('input', updateMemoryCharCount);
+
+    async function loadMemory() {
+      try {
+        const res = await apiGet('/api/memory');
+        $('memoryEditor').value = res.content || '';
+        memoryRevision = res.revision;
+        updateMemoryCharCount();
+        showMemoryNotice('Da tai memory.md (' + (res.length || 0) + '/1500 ky tu).');
+      } catch (err) {
+        showMemoryNotice('Khong tai duoc memory.md: ' + err.message, true);
+      }
+    }
+
+    $('loadMemoryBtn').onclick = loadMemory;
+
+    $('saveMemoryBtn').onclick = async () => {
+      const content = $('memoryEditor').value;
+      try {
+        const body = memoryRevision !== undefined ? { content, expectedRevision: memoryRevision } : { content };
+        const res = await apiPost('/api/memory', body);
+        memoryRevision = res.revision;
+        updateMemoryCharCount();
+        showMemoryNotice('Da luu memory.md thanh cong (' + res.length + '/1500 ky tu).');
+      } catch (err) {
+        if (err.status === 409 && err.data?.actualRevision !== undefined) {
+          showMemoryNotice('Xung dot phien ban (CAS 409). Hay nhan Load de dong bo lai truoc khi Save.', true);
+        } else {
+          showMemoryNotice('Bi tu choi luu memory.md: ' + err.message, true);
+        }
+      }
+    };
+
+    $('runDoctorBtn').onclick = async () => {
+      $('runDoctorBtn').disabled = true;
+      $('doctorSummary').textContent = 'Dang chay chan doan...';
+      try {
+        const report = await apiGet('/api/doctor');
+        $('doctorSummary').textContent = 'Status: ' + String(report.status || (report.ok ? 'ok' : 'fail')).toUpperCase() + ' (' + (report.checks || []).length + ' checks)';
+        const badges = $('doctorBadges');
+        badges.replaceChildren(...(report.checks || []).map(c => {
+          const sp = document.createElement('span');
+          const st = String(c.status || 'unknown').toLowerCase();
+          sp.className = st === 'ok' ? 'badge' : (st === 'warn' ? 'badge warn' : (st === 'fail' ? 'badge danger' : 'badge neutral'));
+          sp.textContent = c.id + ': ' + st.toUpperCase();
+          sp.title = c.summary || '';
+          return sp;
+        }));
+        const pre = $('doctorJson');
+        pre.hidden = false;
+        pre.textContent = JSON.stringify(report, null, 2);
+      } catch (err) {
+        $('doctorSummary').textContent = 'Loi Doctor: ' + err.message;
+      } finally {
+        $('runDoctorBtn').disabled = false;
       }
     };
 
@@ -521,7 +807,7 @@
         return;
       }
       if (!navigator.mediaDevices?.getUserMedia) {
-        showNotice('Trình duyệt không hỗ trợ thu âm trực tiếp - hãy bấm phím F9 từ khay hệ thống.', true);
+        showNotice('Trinh duyet khong ho tro thu am truc tiep - hay bam phim F9 tu khay he thong.', true);
         return;
       }
       try {
@@ -532,7 +818,7 @@
         webRec.onstop = async () => {
           const sec = Math.max(0.5, Math.round(((Date.now() - webStartMs) / 1000) * 10) / 10);
           try { webStream?.getTracks().forEach(t => t.stop()); } catch {}
-          $('webMicBtn').textContent = 'Đang nhận diện...';
+          $('webMicBtn').textContent = 'Dang nhan dien...';
           $('webMicBtn').disabled = true;
           try {
             const blob = new Blob(webChunks, { type: webRec.mimeType || 'audio/webm' });
@@ -547,27 +833,43 @@
               body: blob,
             });
             const d = await r.json();
-            if (!r.ok) throw new Error(d.error || 'Lỗi nhận diện');
-            showNotice('Đã nghe: "' + (d.text || '') + '"' + (d.reply ? (' -> Trả lời: ' + d.reply) : ''));
+            if (!r.ok) throw new Error(d.error || 'Loi nhan dien');
+            showNotice('Da nghe: "' + (d.text || '') + '"' + (d.reply ? (' -> Tra loi: ' + d.reply) : ''));
           } catch (err) {
             showNotice(err.message, true);
           } finally {
-            $('webMicBtn').textContent = 'Thu âm thử trên Web';
+            $('webMicBtn').textContent = 'Thu am thu tren Web';
             $('webMicBtn').disabled = false;
           }
         };
         webStartMs = Date.now();
         webRec.start();
-        $('webMicBtn').textContent = 'Dừng & Gửi ngay';
+        $('webMicBtn').textContent = 'Dung & Gui ngay';
       } catch (err) {
-        showNotice('Không mở được Microphone trên trình duyệt: ' + err.message, true);
+        showNotice('Khong mo duoc Microphone tren trinh duyet: ' + err.message, true);
       }
     };
 
-    const es = new EventSource('/api/events');
+    // Initial authenticated status fetch + memory load + authenticated SSE
+    apiGet('/api/status').then(render).catch(() => {});
+    loadMemory();
+
+    const es = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
     es.onmessage = ev => {
       try { render(JSON.parse(ev.data)); } catch {}
     };
+    es.addEventListener('confirm_required', ev => {
+      try {
+        const d = JSON.parse(ev.data);
+        showNotice('Safety Gate yeu cau xac nhan vat ly (' + d.presentationId + '): ' + d.reason, true);
+      } catch {}
+    });
+    es.addEventListener('interrupt', ev => {
+      try {
+        const d = JSON.parse(ev.data);
+        showNotice('Phien da bi ngat (Epoch ' + d.executionEpoch + '): ' + (d.reason || 'interrupted'));
+      } catch {}
+    });
   </script>
 </body>
 </html>

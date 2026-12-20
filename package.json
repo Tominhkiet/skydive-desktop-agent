@@ -1,11 +1,14 @@
 {
   "name": "skydive-desktop-agent",
-  "version": "1.3.0",
-  "description": "Zero-latency 24-FPS native video ring + Fast-Drop VAD + UIA Set-of-Mark + Continuous Autopilot desktop computer-use agent for Windows (OpenAI-compatible API & Codex CLI).",
+  "version": "2.0.0",
+  "description": "Safety-gated 24-FPS native video ring + WASAPI EchoGate VAD + UIA Set-of-Mark + MCP Named Pipe IPC desktop computer-use agent for Windows.",
   "type": "module",
   "main": "src/server.mjs",
   "scripts": {
     "start": "node src/server.mjs",
+    "mcp": "node src/mcp-server.mjs",
+    "doctor": "node src/doctor.mjs --json",
+    "test": "node --test test/replay.test.mjs",
     "check": "node --check src/server.mjs"
   },
   "engines": {
@@ -15,6 +18,8 @@
     "computer-use",
     "desktop-agent",
     "voice-agent",
+    "mcp",
+    "safety-gate",
     "screen-recording",
     "vad",
     "windows",

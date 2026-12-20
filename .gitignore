@@ -8,6 +8,17 @@ data/
 *.log
 *.sqlite*
 
+# Pre-compiled native build outputs (auto-built from tracked native/*.cs via Build-SkydiveNative.ps1)
+native/*.dll
+native/*.sha256
+native/*.pdb
+
+# Python bytecode caches
+sidecars/**/__pycache__/
+__pycache__/
+*.pyc
+*.pyo
+
 # Dependencies & OS artifacts
 node_modules/
 Thumbs.db
