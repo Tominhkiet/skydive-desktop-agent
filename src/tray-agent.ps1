@@ -597,43 +597,40 @@ function Abort-AllHttpJobs {
 }
 
 # ============================================================================
-# Native Event Bindings (Physical Takeover, Ctrl+Enter, Audio Engine, Taskbar)
+# Native Event Bindings (Already marshaled onto UI STA thread by C# DispatchToUi)
 # ============================================================================
 
 # 1. Physical takeover / Esc / 3-clap epoch bump -> abort active HTTP jobs & notify Node
 [SkydiveExecutionState]::add_OnInterrupted([Action[int64, string]]{
   param($newEpoch, $reason)
   if ($reason -eq 'server_epoch_sync') { return }
-  Invoke-OnUiThread {
-    $script:agentAbortRequested = $true
-    $script:agentContinuous = $false
-    $script:actionPlanRunning = $false
-    $script:baseAutopilotGoal = ''
-    Stop-SettleTimer
-    Abort-AllHttpJobs
-    if ($script:hudPill.IsConfirmActive) {
-      $script:hudPill.CancelConfirmCard()
-    }
-    $script:pendingConfirmCtx = $null
-    $isTerminate = ($reason -match 'terminate|double_esc|clap')
-    $script:hudPill.SetState('Idle', "Interrupted ($reason) | Epoch $newEpoch")
-    [void](Invoke-AgentApi '/api/session/interrupt' @{
-      reason = [string]$reason
-      epoch  = [int64]$newEpoch
-    })
-    if ($isTerminate -and $script:agentLiveOpen) {
-      Stop-LiveAgentSession "Terminated ($reason)"
-    } elseif ($script:agentLiveOpen) {
-      Start-LiveAgentListening "Paused ($reason) - Ready for next command"
-    }
+  $script:agentAbortRequested = $true
+  $script:agentContinuous = $false
+  $script:actionPlanRunning = $false
+  $script:activeActionCtx = $null
+  $script:baseAutopilotGoal = ''
+  Stop-SettleTimer
+  Abort-AllHttpJobs
+  if ($script:hudPill.IsConfirmActive) {
+    $script:hudPill.CancelConfirmCard()
+  }
+  $script:pendingConfirmCtx = $null
+  $isTerminate = ($reason -match 'terminate|double_esc|clap')
+  $script:hudPill.SetState('Idle', "Interrupted ($reason) | Epoch $newEpoch")
+  [void](Invoke-AgentApi '/api/session/interrupt' @{
+    reason = [string]$reason
+    epoch  = [int64]$newEpoch
+  })
+  if ($isTerminate -and $script:agentLiveOpen) {
+    Stop-LiveAgentSession "Terminated ($reason)"
+  } elseif ($script:agentLiveOpen) {
+    Start-LiveAgentListening "Paused ($reason) - Ready for next command"
   }
 })
 
 # 2. Physical Ctrl+Enter from LL keyboard hook -> approve active Safety Confirm Card
 $script:inputEngine.add_OnPhysicalCtrlEnter([Action]{
-  Invoke-OnUiThread {
-    [void]$script:hudPill.ApproveByPhysicalKey()
-  }
+  [void]$script:hudPill.ApproveByPhysicalKey()
 })
 
 # 3. HUD Pill Stop button -> bump epoch & stop active execution
@@ -649,11 +646,9 @@ $script:hotkeyWin.add_OnTaskbarCreated([Action]{
 # 5. Audio Engine events: OnVoiceSegmentReady, OnSpeechResumed, OnEmergencyStop, OnHealthStateChanged
 $script:audioEngine.add_OnSpeechResumed([Action[string]]{
   param($reason)
-  Invoke-OnUiThread {
-    if ($null -ne $script:speculativeHttpJob) {
-      try { $script:speculativeHttpJob.Abort() } catch {}
-      $script:speculativeHttpJob = $null
-    }
+  if ($null -ne $script:speculativeHttpJob) {
+    try { $script:speculativeHttpJob.Abort() } catch {}
+    $script:speculativeHttpJob = $null
   }
 })
 
@@ -664,29 +659,22 @@ $script:audioEngine.add_OnEmergencyStop([Action[string]]{
 
 $script:audioEngine.add_OnHealthStateChanged([Action[string]]{
   param($state)
-  Invoke-OnUiThread {
-    $script:micHealthState = [string]$state
-    $tip = "Skydive v2.0 | Mic: $state | Key: $($script:hotkeyPreset)"
-    if ($tip.Length -gt 63) { $tip = $tip.Substring(0, 63) }
-    $notify.Text = $tip
-    if ($state -ne 'Healthy' -and $script:agentLiveOpen) {
-      $script:hudPill.SetStatusText("Mic $state - recovering...")
-    }
-    [void](Invoke-AgentApi '/api/session/health' @{
-      micHealth = [string]$state
-      detail    = 'wasapi'
-    })
+  $script:micHealthState = [string]$state
+  $tip = "Skydive v2.0 | Mic: $state | Key: $($script:hotkeyPreset)"
+  if ($tip.Length -gt 63) { $tip = $tip.Substring(0, 63) }
+  $notify.Text = $tip
+  if ($state -ne 'Healthy' -and $script:agentLiveOpen) {
+    $script:hudPill.SetStatusText("Mic $state - recovering...")
   }
+  [void](Invoke-AgentApi '/api/session/health' @{
+    micHealth = [string]$state
+    detail    = 'wasapi'
+  })
 })
 
 $script:audioEngine.add_OnVoiceSegmentReady({
   param([byte[]]$wavBytes, [double]$sec, [bool]$isSpeculative)
-  $localWav = $wavBytes
-  $localSec = $sec
-  $localSpec = $isSpeculative
-  Invoke-OnUiThread {
-    Handle-VoiceSegmentFromEngine -WavBytes $localWav -AudioSec $localSec -IsSpeculative:$localSpec
-  }
+  Handle-VoiceSegmentFromEngine -WavBytes $wavBytes -AudioSec $sec -IsSpeculative:$isSpeculative
 })
 
 # Report initial WASAPI/WinMM mic health to backend
@@ -853,11 +841,123 @@ function Show-SafetyConfirmGate($ConfirmEvent, $StepTag) {
 
   $script:hudPill.ShowConfirmCard($presId, $summary, [Action[bool]]{
     param($approved)
-    $isApproved = [bool]$approved
-    Invoke-OnUiThread {
-      Complete-SafetyConfirmDecision -Approved:$isApproved
-    }
+    Complete-SafetyConfirmDecision -Approved:([bool]$approved)
   })
+}
+
+$script:activeActionCtx = $null
+
+function Complete-NativeActionPlan($execRes) {
+  $script:actionPlanRunning = $false
+  $actCtx = $script:activeActionCtx
+  $script:activeActionCtx = $null
+  if (-not $actCtx -or -not $execRes) { return }
+
+  $kind = [string]$actCtx.Kind
+  if ($kind -eq 'confirm') {
+    if ($execRes.AppliedUnverified) { $script:lastAppliedUnverified = $true }
+    if ($execRes.Aborted -or $script:agentAbortRequested -or -not $script:agentLiveOpen) {
+      if ($script:agentLiveOpen) { Start-LiveAgentListening "Stopped: $($execRes.Error)" }
+      return
+    }
+    $stTag = $actCtx.StepTag
+    $sum = [string]$actCtx.Sum
+    if ($stTag) {
+      $script:agentHistory.Add("B$($stTag.Step): $sum (confirmed)")
+      Start-AdaptiveSettleAndNextStep -Goal ([string]$stTag.Goal) -CompletedStep ([int]$stTag.Step) -PreSnap $stTag.PreSnap -ExecSummary $sum -HadOpenAction ([bool]$actCtx.HadOpen) -HadTypeAction ([bool]$actCtx.HadType) -PlannedWaitMs ([int]$actCtx.PlannedWaitMs) -LastRoiStatus ([string]$execRes.LastRoiStatus) -AppliedUnverified ([bool]$execRes.AppliedUnverified)
+    } else {
+      $script:hudPill.SetState('Done', "Done: $sum")
+      Start-LiveAgentListening "Executed: $sum"
+    }
+    return
+  }
+
+  if ($kind -eq 'early') {
+    $stTag = $actCtx.StepTag
+    if ($stTag) {
+      if ($execRes.AppliedUnverified) { $stTag.AppliedUnverified = $true }
+      if ($execRes.LastRoiStatus) { $stTag.LastRoiStatus = [string]$execRes.LastRoiStatus }
+      if ($execRes.Aborted) { $stTag.EarlyAborted = $true }
+    }
+    return
+  }
+
+  if ($kind -eq 'instant') {
+    $sum = [string]$actCtx.Sum
+    if ($sum) { $script:agentHistory.Add("B1: $sum") }
+    if ($execRes.AppliedUnverified) { $script:lastAppliedUnverified = $true }
+    if (-not [bool]$actCtx.DoneFlag -and -not $execRes.Aborted) {
+      Start-AdaptiveSettleAndNextStep -Goal ([string]$actCtx.Goal) -CompletedStep 1 -PreSnap $actCtx.PreSnap -ExecSummary $sum -HadOpenAction ([bool]$actCtx.HadOpen) -HadTypeAction ([bool]$actCtx.HadType) -PlannedWaitMs 0 -LastRoiStatus ([string]$execRes.LastRoiStatus) -AppliedUnverified ([bool]$execRes.AppliedUnverified)
+      return
+    }
+    Update-TrayState
+    $script:hudPill.SetState('Done', ([string]$actCtx.Reply))
+    Start-LiveAgentListening ([string]$actCtx.Reply)
+    return
+  }
+
+  if ($kind -eq 'step') {
+    Complete-AgentStepFinal -Ctx $actCtx -ExecOk ([bool]$execRes.Ok) -AppliedUnv ([bool]$execRes.AppliedUnverified) -LastRoi ([string]$execRes.LastRoiStatus) -Aborted ([bool]$execRes.Aborted) -ErrStr ([string]$execRes.Error) -RemSumStr ([string]$actCtx.RemSum)
+  }
+}
+
+function Complete-AgentStepFinal(
+  $Ctx,
+  [bool]$ExecOk,
+  [bool]$AppliedUnv,
+  [string]$LastRoi,
+  [bool]$Aborted,
+  [string]$ErrStr,
+  [string]$RemSumStr
+) {
+  $allParts = New-Object 'System.Collections.Generic.List[string]'
+  if ($Ctx.EarlySummaries) {
+    foreach ($es in $Ctx.EarlySummaries) { $allParts.Add([string]$es) }
+  }
+  if ($RemSumStr) { $allParts.Add($RemSumStr) }
+  $combinedSum = ($allParts -join ', ')
+  $curStep = [int]$Ctx.CurStep
+  $curGoal = [string]$Ctx.CurGoal
+  $replyTxt = [string]$Ctx.ReplyTxt
+
+  if ($combinedSum) {
+    $script:agentHistory.Add("B${curStep}: $combinedSum")
+    $maxHist = if ($script:agentContinuous) { 6 } else { 8 }
+    while ($script:agentHistory.Count -gt $maxHist) { $script:agentHistory.RemoveAt(0) }
+  }
+  if ($replyTxt) {
+    $shortRep = if ($replyTxt.Length -gt 140) { $replyTxt.Substring(0, 140) + '...' } else { $replyTxt }
+    $script:recentAgentReplies.Add("Step ${curStep}: $shortRep")
+    while ($script:recentAgentReplies.Count -gt 3) { $script:recentAgentReplies.RemoveAt(0) }
+  }
+
+  if ($AppliedUnv) { $script:lastAppliedUnverified = $true }
+  if ($Aborted -or $script:agentAbortRequested -or -not $script:agentLiveOpen) {
+    if ($script:agentLiveOpen) { Start-LiveAgentListening $(if ($ErrStr) { "Stopped: $ErrStr" } else { 'Stopped.' }) }
+    return
+  }
+
+  $verifiedOk = $ExecOk -and (-not $AppliedUnv) -and ($LastRoi -ne 'inconclusive')
+  $maxStepCap = if ($script:agentContinuous) { 240 } else { 6 }
+  $isDone = if ([bool]$Ctx.FinishOnSuccess -and $verifiedOk -and -not $script:agentContinuous) {
+    $true
+  } elseif ($script:agentContinuous) {
+    ([bool]$Ctx.PlanDone) -or ($curStep -ge $maxStepCap)
+  } else {
+    ([bool]$Ctx.PlanDone) -or ([int]$Ctx.ActsCount -eq 0) -or ($curStep -ge $maxStepCap)
+  }
+
+  if (-not $isDone) {
+    Start-AdaptiveSettleAndNextStep -Goal $curGoal -CompletedStep $curStep -PreSnap $Ctx.PreSnap -ExecSummary $combinedSum -HadOpenAction ([bool]$Ctx.HadOpen) -HadTypeAction ([bool]$Ctx.HadType) -PlannedWaitMs ([int]$Ctx.PlannedWait) -LastRoiStatus $LastRoi -AppliedUnverified $AppliedUnv
+  } else {
+    $script:agentContinuous = $false
+    $script:baseAutopilotGoal = ''
+    Update-TrayState
+    $finalNote = if ($replyTxt) { $replyTxt } else { "Done: $curGoal" }
+    try { if ($replyTxt) { [System.Windows.Forms.Clipboard]::SetText($replyTxt) } } catch {}
+    $script:hudPill.SetState('Done', $finalNote)
+    Start-LiveAgentListening $finalNote
+  }
 }
 
 function Complete-SafetyConfirmDecision([switch]$Approved) {
@@ -926,30 +1026,17 @@ function Complete-SafetyConfirmDecision([switch]$Approved) {
   $script:actionPlanRunning = $true
   $script:hudPill.SetState('Acting', "Executing confirmed: $sumText")
 
-  $stepTagLocal = $ctx.StepTag
-  $sumLocal = $sumText
-  $hOpenLocal = $hOpen
-  $hTypeLocal = $hType
-  $pWaitLocal = $pWait
-
+  $script:activeActionCtx = @{
+    Kind          = 'confirm'
+    StepTag       = $ctx.StepTag
+    Sum           = $sumText
+    HadOpen       = $hOpen
+    HadType       = $hType
+    PlannedWaitMs = $pWait
+  }
   $script:inputEngine.ExecuteActionPlanAsync($nativeItems, $expectedEpoch, $script:visionEngine, [Action[SkydiveActionExecResult]]{
     param($execRes)
-    $localRes = $execRes
-    Invoke-OnUiThread {
-      $script:actionPlanRunning = $false
-      if ($localRes.AppliedUnverified) { $script:lastAppliedUnverified = $true }
-      if ($localRes.Aborted -or $script:agentAbortRequested -or -not $script:agentLiveOpen) {
-        if ($script:agentLiveOpen) { Start-LiveAgentListening "Stopped: $($localRes.Error)" }
-        return
-      }
-      if ($stepTagLocal) {
-        $script:agentHistory.Add("B$($stepTagLocal.Step): $sumLocal (confirmed)")
-        Start-AdaptiveSettleAndNextStep -Goal ([string]$stepTagLocal.Goal) -CompletedStep ([int]$stepTagLocal.Step) -PreSnap $stepTagLocal.PreSnap -ExecSummary $sumLocal -HadOpenAction $hOpenLocal -HadTypeAction $hTypeLocal -PlannedWaitMs $pWaitLocal -LastRoiStatus ([string]$localRes.LastRoiStatus) -AppliedUnverified ([bool]$localRes.AppliedUnverified)
-      } else {
-        $script:hudPill.SetState('Done', "Done: $sumLocal")
-        Start-LiveAgentListening "Executed: $sumLocal"
-      }
-    }
+    Complete-NativeActionPlan $execRes
   })
 }
 
@@ -1108,16 +1195,13 @@ function Drain-StreamingAgentJobLines($Job) {
       $script:actionPlanRunning = $true
       $script:hudPill.SetState('Acting', "Stream action (step $($tag.Step))...")
       $expEpoch = [SkydiveExecutionState]::CurrentEpoch
-      $tagLocal = $tag
+      $script:activeActionCtx = @{
+        Kind    = 'early'
+        StepTag = $tag
+      }
       $script:inputEngine.ExecuteActionPlanAsync($nativeItems, $expEpoch, $script:visionEngine, [Action[SkydiveActionExecResult]]{
         param($execRes)
-        $localRes = $execRes
-        Invoke-OnUiThread {
-          $script:actionPlanRunning = $false
-          if ($localRes.AppliedUnverified) { $tagLocal.AppliedUnverified = $true }
-          if ($localRes.LastRoiStatus) { $tagLocal.LastRoiStatus = [string]$localRes.LastRoiStatus }
-          if ($localRes.Aborted) { $tagLocal.EarlyAborted = $true }
-        }
+        Complete-NativeActionPlan $execRes
       })
     }
   }
@@ -1208,24 +1292,19 @@ function Complete-PendingHttpJob($Job) {
           $script:actionPlanRunning = $true
           $script:hudPill.SetState('Acting', "Fast-path: $txt")
           $expEpoch = [SkydiveExecutionState]::CurrentEpoch
-          $ipDoneFlag = ($ip.done -ne $false)
-          $txtLocal = $txt; $replyLocal = $ipReply; $sumLocal = $sumIp; $oLocal = $oIp; $tLocal = $tIp; $snapLocal = $preSnap
-
+          $script:activeActionCtx = @{
+            Kind     = 'instant'
+            Goal     = $txt
+            Reply    = $ipReply
+            Sum      = $sumIp
+            HadOpen  = $oIp
+            HadType  = $tIp
+            PreSnap  = $preSnap
+            DoneFlag = ($ip.done -ne $false)
+          }
           $script:inputEngine.ExecuteActionPlanAsync($nativeIp, $expEpoch, $script:visionEngine, [Action[SkydiveActionExecResult]]{
             param($execRes)
-            $localRes = $execRes
-            Invoke-OnUiThread {
-              $script:actionPlanRunning = $false
-              if ($sumLocal) { $script:agentHistory.Add("B1: $sumLocal") }
-              if ($localRes.AppliedUnverified) { $script:lastAppliedUnverified = $true }
-              if (-not $ipDoneFlag -and -not $localRes.Aborted) {
-                Start-AdaptiveSettleAndNextStep -Goal $txtLocal -CompletedStep 1 -PreSnap $snapLocal -ExecSummary $sumLocal -HadOpenAction $oLocal -HadTypeAction $tLocal -PlannedWaitMs 0 -LastRoiStatus ([string]$localRes.LastRoiStatus) -AppliedUnverified ([bool]$localRes.AppliedUnverified)
-                return
-              }
-              Update-TrayState
-              $script:hudPill.SetState('Done', $replyLocal)
-              Start-LiveAgentListening $replyLocal
-            }
+            Complete-NativeActionPlan $execRes
           })
           return
         }
@@ -1346,56 +1425,9 @@ function Complete-PendingHttpJob($Job) {
         }
       }
 
-      $allExecParts = New-Object 'System.Collections.Generic.List[string]'
-      foreach ($es in $tag.EarlySummaries) { $allExecParts.Add($es) }
       $plannedWait = [int]$tag.PlannedWaitMs
       $hadOpen = [bool]$tag.HadOpen
       $hadType = [bool]$tag.HadType
-
-      $finalizeStep = {
-        param($execOk, $appliedUnv, $lastRoi, $aborted, $errStr, $remSumStr)
-        if ($remSumStr) { $allExecParts.Add($remSumStr) }
-        $combinedSum = ($allExecParts -join ', ')
-        if ($combinedSum) {
-          $script:agentHistory.Add("B${curStep}: $combinedSum")
-          $maxHist = if ($script:agentContinuous) { 6 } else { 8 }
-          while ($script:agentHistory.Count -gt $maxHist) { $script:agentHistory.RemoveAt(0) }
-        }
-        if ($replyTxt) {
-          $shortRep = if ($replyTxt.Length -gt 140) { $replyTxt.Substring(0, 140) + '...' } else { $replyTxt }
-          $script:recentAgentReplies.Add("Step ${curStep}: $shortRep")
-          while ($script:recentAgentReplies.Count -gt 3) { $script:recentAgentReplies.RemoveAt(0) }
-        }
-
-        if ($appliedUnv) { $script:lastAppliedUnverified = $true }
-        if ($aborted -or $script:agentAbortRequested -or -not $script:agentLiveOpen) {
-          if ($script:agentLiveOpen) { Start-LiveAgentListening $(if ($errStr) { "Stopped: $errStr" } else { 'Stopped.' }) }
-          return
-        }
-
-        # P0.2 finish_on_success: skip redundant final LLM call when locally verified
-        $verifiedOk = $execOk -and (-not $appliedUnv) -and ($lastRoi -ne 'inconclusive')
-        $maxStepCap = if ($script:agentContinuous) { 240 } else { 6 }
-        $isDone = if ($finishOnSuccess -and $verifiedOk -and -not $script:agentContinuous) {
-          $true
-        } elseif ($script:agentContinuous) {
-          ($plan.done -eq $true) -or ($curStep -ge $maxStepCap)
-        } else {
-          ($plan.done -eq $true) -or ($acts.Count -eq 0) -or ($curStep -ge $maxStepCap)
-        }
-
-        if (-not $isDone) {
-          Start-AdaptiveSettleAndNextStep -Goal $curGoal -CompletedStep $curStep -PreSnap $tag.PreSnap -ExecSummary $combinedSum -HadOpenAction $hadOpen -HadTypeAction $hadType -PlannedWaitMs $plannedWait -LastRoiStatus ([string]$lastRoi) -AppliedUnverified ([bool]$appliedUnv)
-        } else {
-          $script:agentContinuous = $false
-          $script:baseAutopilotGoal = ''
-          Update-TrayState
-          $finalNote = if ($replyTxt) { $replyTxt } else { "Done: $curGoal" }
-          try { if ($replyTxt) { [System.Windows.Forms.Clipboard]::SetText($replyTxt) } } catch {}
-          $script:hudPill.SetState('Done', $finalNote)
-          Start-LiveAgentListening $finalNote
-        }
-      }
 
       if ($remActs.Count -gt 0) {
         $remSum = ''; $rw = 0; $ro = $false; $rt = $false
@@ -1410,22 +1442,43 @@ function Complete-PendingHttpJob($Job) {
           $stepHeader = if ($script:agentContinuous) { "AUTOPILOT #$curStep" } else { "Step $curStep" }
           $script:hudPill.SetState('Acting', "$stepHeader | $remSum")
           $expEpoch = [SkydiveExecutionState]::CurrentEpoch
-          $finCb = $finalizeStep
-          $remSumLocal = $remSum
-
+          $script:activeActionCtx = @{
+            Kind            = 'step'
+            CurStep         = $curStep
+            CurGoal         = $curGoal
+            ReplyTxt        = $replyTxt
+            EarlySummaries  = @($tag.EarlySummaries)
+            RemSum          = $remSum
+            FinishOnSuccess = $finishOnSuccess
+            PlanDone        = ($plan.done -eq $true)
+            ActsCount       = $acts.Count
+            PreSnap         = $tag.PreSnap
+            HadOpen         = $hadOpen
+            HadType         = $hadType
+            PlannedWait     = $plannedWait
+          }
           $script:inputEngine.ExecuteActionPlanAsync($nativeRem, $expEpoch, $script:visionEngine, [Action[SkydiveActionExecResult]]{
             param($execRes)
-            $localRes = $execRes
-            Invoke-OnUiThread {
-              $script:actionPlanRunning = $false
-              & $finCb ([bool]$localRes.Ok) ([bool]$localRes.AppliedUnverified) ([string]$localRes.LastRoiStatus) ([bool]$localRes.Aborted) ([string]$localRes.Error) $remSumLocal
-            }
+            Complete-NativeActionPlan $execRes
           })
           return
         }
       }
 
-      & $finalizeStep (-not [bool]$tag.EarlyAborted) ([bool]$tag.AppliedUnverified) ([string]$tag.LastRoiStatus) ([bool]$tag.EarlyAborted) '' ''
+      $stepFinCtx = @{
+        CurStep         = $curStep
+        CurGoal         = $curGoal
+        ReplyTxt        = $replyTxt
+        EarlySummaries  = @($tag.EarlySummaries)
+        FinishOnSuccess = $finishOnSuccess
+        PlanDone        = ($plan.done -eq $true)
+        ActsCount       = $acts.Count
+        PreSnap         = $tag.PreSnap
+        HadOpen         = $hadOpen
+        HadType         = $hadType
+        PlannedWait     = $plannedWait
+      }
+      Complete-AgentStepFinal -Ctx $stepFinCtx -ExecOk (-not [bool]$tag.EarlyAborted) -AppliedUnv ([bool]$tag.AppliedUnverified) -LastRoi ([string]$tag.LastRoiStatus) -Aborted ([bool]$tag.EarlyAborted) -ErrStr '' -RemSumStr ''
     } catch {
       Start-LiveAgentListening 'Could not parse step plan - listening...'
     }

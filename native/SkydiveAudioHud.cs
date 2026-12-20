@@ -1120,6 +1120,7 @@ public sealed class SkydiveAudioEngine : IDisposable {
     lock (_stateLock) {
       Interlocked.Exchange(ref _continuous, continuous ? 1 : 0);
       _preferredDevice = deviceNameOrId;
+      _deviceRotateIndex = 0;
       if (Interlocked.CompareExchange(ref _listening, 1, 0) != 0) {
         lock (_pipelineLock) {
           _vad.Reset();
