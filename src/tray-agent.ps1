@@ -672,8 +672,8 @@ $script:audioEngine.add_OnHealthStateChanged([Action[string]]{
   })
 })
 
-$script:audioEngine.add_OnVoiceSegmentReady({
-  param([byte[]]$wavBytes, [double]$sec, [bool]$isSpeculative)
+$script:audioEngine.add_OnVoiceSegmentReady([Action[byte[], double, bool]]{
+  param($wavBytes, $sec, $isSpeculative)
   Handle-VoiceSegmentFromEngine -WavBytes $wavBytes -AudioSec $sec -IsSpeculative:$isSpeculative
 })
 
