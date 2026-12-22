@@ -31,6 +31,49 @@ Riêng tệp trọng số lần lượt khoảng 3,09 GB, 1,53 GB và 0,48 GB. C
 
 Lựa chọn đã lưu trong `data/settings.local.json` được ưu tiên hơn `STT_ENGINE` trong môi trường hoặc `.env`. Nếu chưa lưu lựa chọn, đặt `STT_ENGINE=phowhisper` để luôn yêu cầu nhận dạng tại máy, kể cả khi thiếu tệp cấu hình mô hình. Chọn `provider` để dùng lại dịch vụ nhận dạng của API hoặc Codex. Khi không có lựa chọn nào và chưa cài mô hình, Skydive giữ cách nhận dạng qua nhà cung cấp như trước.
 
+## Nhúng PhoWhisper vào proxy Node.js
+
+Nếu dùng bảng điều khiển Skydive tích hợp trong proxy ở [127.0.0.1:18765](http://127.0.0.1:18765/), proxy có thể nạp trực tiếp `PhoWhisperProxy` từ [src/phowhisper-proxy.mjs](../src/phowhisper-proxy.mjs). Không cần mở thêm máy chủ Skydive trên cổng 17890. Hai ứng dụng có thể đọc chung thư mục mô hình. Nếu bật cả hai cùng lúc, mỗi tiến trình sẽ nạp một bản vào bộ nhớ.
+
+### Dùng trên bản proxy đã tích hợp
+
+Chờ mục **PhoWhisper** báo **Sẵn sàng**. Bấm **Thử mic**, đọc một câu rồi bấm **Dừng và chép lời**. Bản thử chỉ hiển thị chữ trong trình duyệt. Không tạo hành động, ghi lịch sử giọng nói hoặc sao chép vào clipboard. Phím tắt của khay hệ thống và nút **Thu âm trên Web** vẫn dùng chế độ xử lý thông thường. Agent và Hỏi đáp có thể gửi văn bản hoặc ảnh màn hình tới dịch vụ đã cấu hình. Âm thanh được nhận dạng trên máy.
+
+Có thể kiểm tra riêng tình trạng nhận dạng trong PowerShell.
+
+```powershell
+$voice = (Invoke-RestMethod 'http://127.0.0.1:18765/status').voiceGuard
+$voice | Select-Object sttEngine, sttLanguage, hotkey, mode
+$voice.phoWhisper | Select-Object state, model, device, compute
+```
+
+### Kết nối với một máy chủ khác
+
+Kho này cung cấp bộ nhận dạng và phần đọc yêu cầu HTTP. Chỉ cài mô hình sẽ không thay đổi một proxy bên ngoài. Máy chủ cần tạo một đối tượng dùng chung, xác thực yêu cầu theo cơ chế hiện có và chỉ gọi bộ nhận dạng từ đường dẫn giọng nói. Đặt `SKYDIVE_PHOWHISPER_HOME` trỏ tới thư mục gốc của Skydive nếu proxy dùng biến này để tìm mô-đun.
+
+```js
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const home = process.env.SKYDIVE_PHOWHISPER_HOME;
+const { PhoWhisperProxy } = await import(pathToFileURL(join(home, 'src', 'phowhisper-proxy.mjs')).href);
+const speech = new PhoWhisperProxy(join(home, 'data', 'pho-runtime'), broadcastStatus);
+server.once('close', () => speech.stop());
+speech.start();
+
+async function handleVoice(req, res, signal) {
+  const result = await speech.transcribeRequest(req, { signal, defaultMode: 'preview' });
+  if (result.mode === 'preview') {
+    return sendJson(res, 200, { ok: true, ...result });
+  }
+  return handleTranscript(result.mode, result.text, result.audioSec);
+}
+```
+
+Gọi `handleVoice` sau khi xác thực. `server`, `broadcastStatus`, `req`, `res`, `signal`, `sendJson` và `handleTranscript` do máy chủ cung cấp. Truyền `speech.voiceStatus` vào trạng thái giọng nói của bảng điều khiển. Gọi `speech.stop()` khi thoát tiến trình. Khi nhận lỗi, trả mã `statusCode` nếu có hoặc báo dịch vụ tạm thời không khả dụng. Không chuyển dữ liệu âm thanh sang API khác.
+
+Bộ nhận dạng đọc nội dung nhị phân của `POST /api/voice/transcribe`. `X-Voice-Mode` hoặc tham số `mode` nhận một trong các giá trị `preview`, `paste`, `agent`, `ask`. Mặc định của mô-đun là `preview`. Máy chủ có thể truyền chế độ hiện tại vào `defaultMode` và giảm giới hạn tải lên bằng `maxBytes`. `X-STT-Engine: phowhisper` xác định bộ nhận dạng mong muốn. Một yêu cầu chỉ định bộ nhận dạng khác hoặc hai chế độ mâu thuẫn sẽ bị từ chối trước khi giải mã.
+
 ## Hoạt động và kiểm tra
 
 - Skydive nạp một tiến trình Python khi khởi động với PhoWhisper hoặc khi chuyển sang PhoWhisper. Tắt máy chủ hoặc chuyển sang nhà cung cấp khác sẽ giải phóng mô hình. Tiến trình này trao đổi âm thanh qua stdin và trả văn bản qua stdout, không mở cổng mạng riêng.

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const WORKER = fileURLToPath(new URL('../sidecars/phowhisper_worker.py', import.meta.url));
 const SETUP_ERROR = 'Chưa cài PhoWhisper. Chạy npm run setup:phowhisper rồi khởi động lại Skydive.';
 const START_ERROR = 'Không tải được PhoWhisper. Kiểm tra cài đặt bằng npm run setup:phowhisper.';
-const MAX_AUDIO = 25 * 1024 * 1024;
+export const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 
 export function readInstallation(root) {
   const python = join(root, 'venv', 'Scripts', 'python.exe');
@@ -85,7 +85,7 @@ export class PhoWhisper {
         if (!job || reply?.id !== job.id) return fail();
         clearTimeout(this.watchdog);
         if (reply.error === 'invalid_audio') {
-          job.reject(new Error('PhoWhisper cần âm thanh WAV, WebM, Ogg hoặc MP4 hợp lệ, tối đa 5 phút.'));
+          job.reject(Object.assign(new Error('PhoWhisper cần âm thanh WAV, WebM, Ogg hoặc MP4 hợp lệ, tối đa 5 phút.'), { statusCode: 422 }));
         } else if (typeof reply.text === 'string') {
           job.resolve(reply.text);
         } else {
@@ -102,10 +102,10 @@ export class PhoWhisper {
   transcribe(audio, signal) {
     return new Promise((resolve, reject) => {
       signal?.throwIfAborted();
-      if (!Buffer.isBuffer(audio) || !audio.length || audio.length > MAX_AUDIO) {
+      if (!Buffer.isBuffer(audio) || !audio.length || audio.length > MAX_AUDIO_BYTES) {
         throw new Error('Kích thước âm thanh không hợp lệ.');
       }
-      if (this.pending.length >= 2) throw new Error('PhoWhisper đang bận. Hãy thử lại.');
+      if (this.pending.length >= 2) throw Object.assign(new Error('PhoWhisper đang bận. Hãy thử lại.'), { statusCode: 429 });
       this.start();
       if (!this.child) throw new Error(this.status.error);
       const job = {
