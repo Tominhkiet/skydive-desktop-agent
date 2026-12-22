@@ -1106,7 +1106,7 @@ function recordSessionTurn(userText, replyStr, actList) {
   const nowMs = Date.now();
   runtimeStats.sessionTurns = runtimeStats.sessionTurns.filter(t => t && nowMs - (t.atMs || 0) <= 20 * 60_000).slice(-8);
   const actSum = Array.isArray(actList) && actList.length > 0
-    ? actList.map(a => `${a.kind}(${a.kind === 'click_id' ? `#${a.num}` : (a.arg || `${a.x},${a.y}`)})`).join(', ')
+    ? actList.map(a => `${a.kind}(${a.kind === 'click_id' ? `#${a.num}` : a.kind === 'rotate_display' ? `${a.arg}, ${a.num}°` : (a.arg || `${a.x},${a.y}`)})`).join(', ')
     : 'none';
   const prev = runtimeStats.sessionTurns.at(-1);
   if (prev && prev.userText === userText && nowMs - prev.atMs < 12_000) {
@@ -1132,7 +1132,8 @@ function recordSessionTurn(userText, replyStr, actList) {
 function normalizeRawAction(a, { isContinuous = false } = {}) {
   if (!a || typeof a !== 'object') return null;
   const k = String(a.kind || '').trim().toLowerCase();
-  if (!VALID_ACTION_KINDS.has(k)) return null;
+  // Only an explicit local voice match can issue display changes, never the planner or MCP.
+  if (!VALID_ACTION_KINDS.has(k) || k === 'rotate_display') return null;
   const argVal = String(a.arg ?? a.text ?? a.key ?? a.target ?? '').trim();
   const queryVal = String(a.query || '').trim();
   const labelVal = String(a.label || a.targetLabel || a.name || '').trim();
@@ -2243,6 +2244,7 @@ const server = http.createServer(async (req, res) => {
         const fastHit = req.headers['x-voice-steer'] === '1' && !turn.plan?.stopAutopilot ? null : turn.plan;
         if (fastHit) {
           const batchSafety = validateActionBatch(fastHit.actions || [], {
+            localVoice: true,
             mode: settings.executionMode,
             editable: false,
             isContinuous: false,
@@ -2523,6 +2525,7 @@ const server = http.createServer(async (req, res) => {
       const fastHit = turn.plan;
       if (fastHit) {
         const fastSafety = validateActionBatch(fastHit.actions || [], {
+          localVoice: true,
           mode: settings.executionMode,
           editable: isEditable,
           isContinuous: false,
@@ -2587,9 +2590,11 @@ const server = http.createServer(async (req, res) => {
           const fastTrace = voiceRuntime.prepare(turn, {
             epoch: stepEpoch, sttMs: payload.sttMs, viaStep: true, defer: payload.voiceReceipt === true,
           });
-          runtimeStats.fastPathHits += 1;
-          recordSessionTurn(goal, fastHit.reply, fastHit.actions);
-          sessionMemory.recordEvent('completed', `fastPath: ${goal}`);
+          if (!fastHit.requiresReceipt) {
+            runtimeStats.fastPathHits += 1;
+            recordSessionTurn(goal, fastHit.reply, fastHit.actions);
+            sessionMemory.recordEvent('completed', `fastPath: ${goal}`);
+          }
           if (runtimeStats.lastItem && runtimeStats.lastItem.text === goal) {
             runtimeStats.lastItem.reply = fastHit.reply;
             runtimeStats.lastItem.mode = 'agent';

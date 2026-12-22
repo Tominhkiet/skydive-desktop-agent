@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { analyzeVoiceCommand as parse, compileDictionary, TOPIC_TTL_MS, tryInstantFastPath } from '../src/voice-commands.mjs';
 import { createVoiceRuntime } from '../src/voice-runtime.mjs';
-import { validateActionBatch } from '../src/safety-gate.mjs';
+import { RepeatGuard, validateActionBatch } from '../src/safety-gate.mjs';
 
 function createFixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'voice-command-'));
@@ -186,4 +186,90 @@ test('only an accepted final receipt can commit a speculative turn and execution
   runtime.clear();
   assert.equal(done(cleared), null);
   assert.equal(runtime.status().context, null);
+});
+
+test('Windows display commands preserve explicit targets, spoken angles and the reset to zero', () => {
+  for (const [phrase, arg, num] of [
+    ['Xoay màn hình 180 độ.', 'primary', 180],
+    ['Skydive ơi, xoay màn hình 180° cho t đi!', 'primary', 180],
+    ['quay màn hình chính một trăm tám mươi độ', 'primary', 180],
+    ['xoay giúp mình màn hình phụ 180 độ nhé', 'secondary', 180],
+    ['lật ngược màn hình', 'primary', 180],
+    ['đảo màn hình phụ ngược lại', 'secondary', 180],
+    ['xoay lại màn hình về 0 độ', 'primary', 0],
+    ['trả màn hình chính về bình thường', 'primary', 0],
+    ['đưa màn hình phụ về như cũ', 'secondary', 0],
+    ['khôi phục hướng màn hình', 'primary', 0],
+    ['xoay màn hình không độ', 'primary', 0],
+    ['đặt lại hướng màn hình phụ', 'secondary', 0],
+  ]) {
+    const plan = tryInstantFastPath(phrase.normalize('NFD'));
+    assert.ok(plan?.done && plan.finishOnSuccess, phrase);
+    assert.equal(plan.actions.length, 1, phrase);
+    const action = plan.actions[0];
+    assert.deepEqual([action.kind, action.arg, action.num], ['rotate_display', arg, num], phrase);
+    assert.ok(plan.reply.includes(num + '°'));
+  }
+});
+
+test('questions, negation, ambiguous goals, recording, dictation and search cannot rotate a display', () => {
+  for (const phrase of [
+    'xoay màn hình?', 'xoay màn hình phụ?', 'xoay màn hình 180 độ?',
+    'làm thế nào xoay màn hình 180 độ', 'có thể xoay màn hình chính được không?',
+    'đừng xoay màn hình', 'không xoay màn hình 180 độ', 'khôi phục màn hình ngược',
+    'xoay màn hình 90 độ', 'xoay màn hình', 'xoay màn hình 180 độ rồi mở Gmail',
+    'xoay màn hình 1800 độ', 'xoay màn hình phụ thứ hai 180 độ',
+  ]) {
+    const plan = parse(phrase).plan;
+    assert.equal(plan?.done, true, phrase);
+    assert.deepEqual(plan.actions, [], phrase);
+  }
+  for (const phrase of ['quay màn hình', 'quay màn hình 5 phút', 'gõ xoay màn hình 180 độ',
+    'tìm cách xoay màn hình 180 độ trên Google', 'liên tục xoay màn hình 180 độ']) {
+    assert.ok(!parse(phrase).plan?.actions.some(a => a.kind === 'rotate_display'), phrase);
+  }
+  assert.equal(parse('mở cài đặt màn hình').plan.actions[0].arg, 'ms-settings:display');
+});
+
+test('display rotation is a single, final, local action with a strict target and angle', () => {
+  const action = { kind: 'rotate_display', arg: 'primary', num: 180 };
+  const ctx = { mode: 'full_access', localVoice: true };
+  const check = (actions, options = {}) => validateActionBatch(actions, { ...ctx, ...options });
+  const allowed = check([action]);
+  assert.equal(allowed.allowed, true);
+  assert.equal(allowed.earlyActionAllowed, false);
+  assert.equal(allowed.requiresConfirm, false);
+  assert.equal(check([action], { mode: 'guide' }).allowed, false);
+  assert.equal(check([action], { mode: 'step_confirm' }).requiresConfirm, true);
+  assert.equal(check([action], { isContinuous: true }).allowed, false);
+  assert.equal(validateActionBatch([action], { mode: 'full_access' }).allowed, false);
+  for (const num of [null, undefined, '0', false, 0.5, 90, -180, 360, NaN]) {
+    assert.equal(check([{ ...action, num }]).code, 'INVALID_DISPLAY_ROTATION');
+  }
+  for (const arg of ['all', 'primary ', '', null]) assert.equal(check([{ ...action, arg }]).allowed, false);
+  const mixed = check([{ kind: 'key', arg: 'enter' }, action]);
+  assert.equal(mixed.allowed, false);
+  assert.deepEqual(mixed.results.map(r => r.status), ['skipped', 'failed']);
+  const guard = new RepeatGuard({ maxIdentical: 1 });
+  guard.record(action);
+  assert.equal(guard.peek(action).blocked, true);
+  assert.equal(guard.peek({ ...action, num: 0 }).blocked, false);
+  assert.equal(guard.peek({ ...action, arg: 'secondary' }).blocked, false);
+});
+
+test('rotation stays pending until the tray verifies Windows, even without a receipt header', t => {
+  const { runtime } = createFixture(t);
+  const request = () => runtime.prepare(runtime.analyze('xoay màn hình 180 độ'), { epoch: 5 });
+  const rejected = request();
+  assert.ok(rejected.receiptId);
+  assert.deepEqual(runtime.status().timings, []);
+  assert.equal(runtime.accept({ ...rejected, ok: false }, 5), null);
+  assert.equal(runtime.status().timings[0].success, false);
+  const ok = request();
+  assert.ok(runtime.accept({ ...ok, ok: true }, 5));
+  assert.equal(runtime.accept({ ...ok, ok: true }, 5), null);
+  assert.equal(runtime.status().timings[0].success, true);
+  const expired = request();
+  runtime.clear();
+  assert.equal(runtime.accept({ ...expired, ok: true }, 5), null);
 });

@@ -98,6 +98,32 @@ test('voice tools, speculative results and stream plans share one local session'
     'X-Window-Title-B64': Buffer.from('Nhạc - Visual Studio Code').toString('base64'),
   });
   assert.equal(app.instantPlan, null);
+  const beforeRotation = await tools();
+  const dry = await post('preview-command', { phrases: ['xoay màn hình 180 độ', 'đưa màn hình phụ về bình thường', 'xoay màn hình?'] });
+  assert.deepEqual(dry.results.map(r => r.actions), [
+    [{ kind: 'rotate_display', arg: 'primary', num: 180 }],
+    [{ kind: 'rotate_display', arg: 'secondary', num: 0 }], [],
+  ]);
+  assert.match(dry.results[2].reply, /Chưa đổi hướng/u);
+  assert.deepEqual(await tools(), beforeRotation);
+  spoken = 'quay màn hình một trăm tám mươi độ';
+  const flip = await voice('agent');
+  assert.equal(flip.instantPlan.actions[0].kind, 'rotate_display');
+  assert.equal(flip.instantPlan.actions[0].num, 180);
+  assert.ok(flip.receiptId);
+  assert.deepEqual(await tools(), beforeRotation);
+  assert.equal((await post('receipt', { receiptId: flip.receiptId, ok: false })).recorded, false);
+  assert.equal((await tools()).timings[0].success, false);
+  const restore = await post('agent-step?stream=1', { goal: 'đưa màn hình về bình thường', step: 1 });
+  assert.equal(restore.type, 'plan_done');
+  assert.equal(restore.earlyCount, 0);
+  assert.equal(restore.actions[0].num, 0);
+  assert.equal(restore.actions[0].arg, 'primary');
+  assert.ok(restore.receiptId);
+  assert.equal((await tools()).timings[0].success, false);
+  assert.equal((await post('receipt', { receiptId: restore.receiptId, ok: true })).recorded, true);
+  assert.equal((await tools()).timings[0].success, true);
+  assert.deepEqual((await post('agent-step', { goal: 'xoay màn hình 90 độ', step: 1 })).actions, []);
   spoken = 'mở Gmail';
   const obsolete = await voice('agent', { 'X-Speculative': '1' });
   await json('/api/session/clear', {});

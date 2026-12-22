@@ -237,6 +237,116 @@ public sealed class SkydiveScreenFrame {
   }
 }
 
+// A display action sets an absolute orientation. No command line, keyboard
+// shortcut or registry update is involved. The three OS calls can be faked
+// in tests without touching a monitor.
+internal class SkydiveDisplayRotation {
+  private const uint DM_DISPLAYORIENTATION = 0x80, DM_PELSWIDTH = 0x80000, DM_PELSHEIGHT = 0x100000;
+  private const uint CDS_TEST = 2;
+  private const int ENUM_CURRENT_SETTINGS = -1;
+
+  // DEVMODEW has a fixed 220-byte public layout on both x86 and x64.
+  // Use the display arm of its union. Keep the rest of the driver data intact.
+  [StructLayout(LayoutKind.Explicit, Size = 220)]
+  internal struct Mode {
+    [FieldOffset(68)] public ushort Size;
+    [FieldOffset(72)] public uint Fields;
+    [FieldOffset(84)] public uint Orientation;
+    [FieldOffset(172)] public uint Width;
+    [FieldOffset(176)] public uint Height;
+  }
+
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+  private static extern bool EnumDisplaySettingsW(string device, int index, ref Mode mode);
+
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+  private static extern int ChangeDisplaySettingsExW(string device, ref Mode mode, IntPtr hwnd, uint flags, IntPtr param);
+
+  internal virtual IEnumerable<string> Devices(bool primary) {
+    foreach (Screen screen in Screen.AllScreens) {
+      if (screen.Primary == primary) yield return screen.DeviceName;
+    }
+  }
+
+  internal virtual bool Read(string device, out Mode mode) {
+    mode = new Mode { Size = (ushort)Marshal.SizeOf(typeof(Mode)) };
+    return EnumDisplaySettingsW(device, ENUM_CURRENT_SETTINGS, ref mode) &&
+      (mode.Fields & DM_DISPLAYORIENTATION) != 0 && mode.Orientation <= 3 && mode.Width > 0 && mode.Height > 0;
+  }
+
+  internal virtual int Change(string device, Mode mode, uint flags) {
+    return ChangeDisplaySettingsExW(device, ref mode, IntPtr.Zero, flags, IntPtr.Zero);
+  }
+
+  private static bool Fail(SkydiveActionExecResult result, string message) {
+    result.Error = message;
+    return false;
+  }
+
+  private string Resolve(bool primary) {
+    string selected = null;
+    foreach (string device in Devices(primary)) {
+      if (selected != null) return null;
+      selected = device;
+    }
+    return selected;
+  }
+
+  internal bool Apply(string target, int degrees, long epoch, SkydiveActionExecResult result) {
+    if ((target != "primary" && target != "secondary") || (degrees != 0 && degrees != 180))
+      return Fail(result, "invalid_display_rotation");
+    if (epoch != SkydiveExecutionState.CurrentEpoch) return Fail(result, "epoch_mismatch");
+
+    try {
+      bool primary = target == "primary";
+      string device = Resolve(primary);
+      if (String.IsNullOrEmpty(device)) return Fail(result, primary
+        ? "Không xác định được màn hình chính."
+        : "Cần đúng một màn hình phụ đang hoạt động.");
+
+      Mode current;
+      if (!Read(device, out current)) return Fail(result, "Không đọc được hướng màn hình.");
+      uint orientation = (uint)(degrees / 90);
+      if (current.Orientation == orientation) return true;
+      Mode next = current;
+      // When leaving portrait mode the physical width and height trade places.
+      if ((current.Orientation & 1) != (orientation & 1)) {
+        next.Width = current.Height;
+        next.Height = current.Width;
+      }
+      next.Orientation = orientation;
+      next.Fields = DM_DISPLAYORIENTATION | DM_PELSWIDTH | DM_PELSHEIGHT;
+
+      int code = Change(device, next, CDS_TEST);
+      if (code != 0) return Fail(result, "Windows không hỗ trợ hướng này (mã " + code + ").");
+      Mode before;
+      if (Resolve(primary) != device || !Read(device, out before) ||
+          before.Orientation != current.Orientation || before.Width != current.Width || before.Height != current.Height)
+        return Fail(result, "Cấu hình màn hình đã thay đổi.");
+      if (epoch != SkydiveExecutionState.CurrentEpoch) return Fail(result, "epoch_mismatch");
+
+      // Flags 0 changes the current session only. Verify from Windows, since
+      // a 180-degree flip need not change any pixels in the desktop capture.
+      code = Change(device, next, 0);
+      if (code != 0) return Fail(result, "Windows không thể đổi hướng (mã " + code + ").");
+      result.AppliedUnverified = true;
+      for (int attempt = 0; attempt < 20; attempt++) {
+        if (epoch != SkydiveExecutionState.CurrentEpoch) return Fail(result, "epoch_mismatch");
+        Mode actual;
+        if (Read(device, out actual) && actual.Orientation == orientation &&
+            actual.Width == next.Width && actual.Height == next.Height) {
+          result.AppliedUnverified = false;
+          return true;
+        }
+        Thread.Sleep(50);
+      }
+      return Fail(result, "Chưa xác minh được hướng màn hình. Hãy kiểm tra Cài đặt hiển thị.");
+    } catch (Exception ex) {
+      return Fail(result, "Lỗi hiển thị Windows (" + ex.GetType().Name + ").");
+    }
+  }
+}
+
 public sealed class SkydiveActionItem {
   public string Kind;
   public int X;
@@ -2904,6 +3014,17 @@ public sealed class SkydiveInputEngine : IDisposable {
       return res;
     }
 
+    if (actions.Length != 1) {
+      foreach (SkydiveActionItem candidate in actions) {
+        if (candidate != null && String.Equals((candidate.Kind ?? "").Trim(), "rotate_display", StringComparison.OrdinalIgnoreCase)) {
+          res.Aborted = true;
+          res.Error = "invalid_display_rotation_batch";
+          res.EpochAtEnd = SkydiveExecutionState.CurrentEpoch;
+          return res;
+        }
+      }
+    }
+
     lock (_planLock) {
       using (new PhysicalPixelsScope()) {
         if (!IsEpochValid(expectedEpoch)) {
@@ -3017,6 +3138,8 @@ public sealed class SkydiveInputEngine : IDisposable {
                 }
                 Thread.Sleep(16);
               }
+            } else if (kind == "rotate_display") {
+              stepOk = new SkydiveDisplayRotation().Apply(item.Arg, item.Num, expectedEpoch, res);
             } else if (kind == "open" || kind == "launch") {
               stepOk = ResolveAndLaunchApp(item.Arg);
             } else {

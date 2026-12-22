@@ -383,6 +383,20 @@ function Convert-ActionsToNativeItems($Actions, $UiMarkMap, $Focus, [ref]$Summar
     $a = $actArr[$i]
     if (-not $a) { continue }
     $kind = if ($a.kind) { ([string]$a.kind).Trim().ToLowerInvariant() } else { '' }
+    if ($kind -eq 'rotate_display') {
+      # A missing or coerced number must never become an implicit reset to zero.
+      if ($actArr.Count -ne 1 -or $a.arg -isnot [string] -or $a.arg -cnotin @('primary','secondary') -or
+          ($a.num -isnot [int] -and $a.num -isnot [long]) -or $a.num -notin @(0,180)) {
+        throw 'invalid_display_rotation'
+      }
+      $item = New-Object SkydiveActionItem
+      $item.Kind = $kind
+      $item.Arg = $a.arg
+      $item.Num = $a.num
+      $nativeList.Add($item)
+      $summaries.Add("rotate_display($($item.Arg),$($item.Num))")
+      continue
+    }
     $argStr = if ($null -ne $a.arg) { [string]$a.arg } else { '' }
     $numVal = if ($null -ne $a.num) { [int]$a.num } else { 0 }
     $pacingVal = if ($a.pacing) { [string]$a.pacing } else { $script:pacing }

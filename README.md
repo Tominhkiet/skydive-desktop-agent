@@ -90,6 +90,18 @@ Các lệnh như “chuyển sang tab thứ ba”, “sao chép link trang này�
 
 Bảng thời gian giữ tối đa 30 lượt đo trong bộ nhớ. Các số đo tính bằng mili giây cho nhận giọng nói, phân loại lệnh, lập kế hoạch khi cần và thao tác do khay hệ thống báo về. Thời gian từ cuối câu đến khi thao tác xong có thể chồng lấp với nhận giọng nói sớm. Chỉ các giai đoạn có dữ liệu mới hiện số đo.
 
+### Xoay màn hình Windows bằng giọng nói
+
+Trong chế độ **Agent**, bật mic bằng phím tắt đã chọn rồi nói một lệnh. Bạn có thể thử trong **Lệnh tiếng Việt → Thử câu** để xem màn hình đích và góc xoay trước khi dùng mic.
+
+| Câu nói | Kết quả |
+| --- | --- |
+| “Xoay màn hình 180 độ” hoặc “Lật ngược màn hình” | Đặt màn hình chính ở 180°. Nói lại vẫn giữ 180°. |
+| “Đưa màn hình về bình thường” hoặc “Xoay màn hình 0 độ” | Trả màn hình chính về 0°. |
+| “Xoay màn hình phụ 180 độ” hoặc “Đưa màn hình phụ về bình thường” | Chỉ áp dụng khi Windows nhận đúng một màn hình phụ đang hoạt động. |
+
+Skydive kiểm tra góc với driver trước khi đổi, sau đó đọc lại hướng từ Windows. Thay đổi áp dụng trong phiên hiện tại. Nếu không thể dùng mic để xoay lại, vào **Cài đặt → Hệ thống → Màn hình**, chọn màn hình cần sửa và đặt **Hướng màn hình** thành **Ngang (Landscape)**.
+
 ## Requirements
 
 - Windows 10 (build 2004+) or Windows 11

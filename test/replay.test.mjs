@@ -1068,6 +1068,13 @@ describe('7. Native C# SkydiveNative.dll integration (via PowerShell)', () => {
     ], { timeout: 30_000, windowsHide: true });
   });
 
+  it('tests display rotation, interruption and verification against a fake Windows driver', () => {
+    execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
+      '-File', path.join(ROOT_DIR, 'test', 'display-rotation.ps1'),
+    ], { timeout: 30_000, windowsHide: true });
+  });
+
   it('builds/caches SkydiveNative.dll (<30ms cached) and verifies FrameSignature, CompareRoiAntiFlicker, RecheckNoDrift, RateConverter, VoiceGateVad, EchoGate, and ClapStopDetector', () => {
     const buildScript = path.join(ROOT_DIR, 'native', 'Build-SkydiveNative.ps1');
     assert.ok(fs.existsSync(buildScript), `Build script missing: ${buildScript}`);

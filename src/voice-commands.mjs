@@ -514,6 +514,55 @@ function resolveFollowUp(text, topic, now) {
   return null;
 }
 
+// Match the original utterance only. A dictionary alias or search query
+// must never change the display.
+function displayCommand(original) {
+  if (!/màn\s+hình/iu.test(original)) return null;
+  const phrase = keyOf(original)
+    .replace(/[,]+ */gu, ' ').replace(/\s+/gu, ' ')
+    .replace(/^(?:(?:ê|alo|này|ok|oke|mày|hãy|làm ơn|giúp tôi|giúp mình|giúp tao|skydive(?: ơi)?) )+/u, '')
+    .replace(/[.,!?？ ]+$/u, '').replace(cleanEnd, '')
+    .replace(/ (?:cho|giúp|giùm|dùm) (?:mình|tao|tôi|tớ|tui|t)$/u, '')
+    .replace(/^(xoay|quay|lật|đảo|đưa|đặt|chỉnh) (?:cho|giúp|giùm|dùm) (?:mình|tao|tôi|tớ|t) /u, '$1 ');
+  const command = phrase.match(/^(xoay|quay|lật|đảo|đặt lại|đặt|đưa|trả|chỉnh|khôi phục)( ngược| lại)? (?:hướng )?màn hình(?: (chính|phụ))?(?: (.+))?$/u);
+  if (!command) {
+    // Questions and requests for instructions should not reach the desktop planner.
+    if (/^(?:có |làm sao |làm thế nào |cách |hướng dẫn |muốn |thử |chỉ |tôi |mình |tao |bạn |đừng |không )/u.test(phrase) &&
+        /(?:xoay|quay|lật|đảo|khôi phục)(?: ngược| lại)? (?:hướng )?màn hình/u.test(phrase)) return displayHelp();
+    return null;
+  }
+
+  const [, verb, modifier, monitor, tail = ''] = command;
+  const angle = tail.replace(/^(?:về lại|về|lại|trở về|trở lại|sang|thành|góc|một góc) /u, '');
+  const inverted = modifier === ' ngược';
+  const flip = /^(?:ngược |ngược lại )?(?:180|một trăm tám mươi|một trăm tám chục)(?: ?(?:độ|°))?$/u.test(angle);
+  const reset = /^(?:0 ?(?:độ|°)?|không độ|bình thường|như cũ|mặc định|hướng ban đầu|ban đầu|hướng bình thường|hướng mặc định)$/u.test(angle);
+  const restore = verb === 'khôi phục' || verb === 'đặt lại';
+  const reverse = (inverted && !tail) || /^(?:ngược|ngược lại)$/u.test(tail);
+  // "Quay màn hình" alone refers to video recording.
+  if (verb === 'quay' && !inverted && !reverse && !flip && !reset && !/(?:độ|°|180)/u.test(tail)) return null;
+  if (/[?？]/u.test(original)) return displayHelp();
+  let degrees;
+  if (!restore && (flip || reverse)) degrees = 180;
+  else if (!inverted && (reset || (restore && !tail))) degrees = 0;
+  else if (/^(?:xoay|quay|lật|đảo)$/u.test(verb) || restore || /(?:độ|°|180)/u.test(tail)) return displayHelp();
+  else return null;
+
+  const arg = monitor === 'phụ' ? 'secondary' : 'primary';
+  return {
+    done: true, finishOnSuccess: true, subgoals: [], requiresReceipt: true,
+    reply: 'Đặt màn hình ' + (monitor || 'chính') + ' ở ' + degrees + '°.',
+    actions: [makeAction('rotate_display', { arg, num: degrees })],
+  };
+}
+
+function displayHelp() {
+  return {
+    done: true, finishOnSuccess: true, subgoals: [], actions: [],
+    reply: 'Chưa đổi hướng. Nói “xoay màn hình 180 độ” hoặc “đưa màn hình về bình thường”.',
+  };
+}
+
 export function analyzeVoiceCommand(input, { dictionary = emptyDictionary, topic = null, now = Date.now(), ...win } = {}) {
   const original = String(input ?? '').trim().normalize('NFC');
   const started = performance.now();
@@ -534,7 +583,7 @@ export function analyzeVoiceCommand(input, { dictionary = emptyDictionary, topic
           usedContext = true;
         } else return { original, text, plan: null, usedContext, routeMs: 0 };
       }
-      plan = matchCommand(text, win);
+      plan = displayCommand(original) ?? matchCommand(text, win);
       if (!plan) {
         const expanded = resolveFollowUp(text, topic, now);
         if (expanded) {

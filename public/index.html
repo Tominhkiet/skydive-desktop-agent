@@ -530,7 +530,7 @@
           </div>
           <div>
             <label for="vtText">Thử lệnh, không thực thi</label>
-            <p id="vtExample">Mỗi dòng là một câu nối tiếp. Thử riêng tối đa 5 câu, không làm thay đổi phiên đang chạy.</p>
+            <p id="vtExample">Thử tối đa 5 câu, mỗi dòng một câu. Ví dụ “xoay màn hình 180 độ” hoặc “đưa màn hình về bình thường”.</p>
             <textarea rows="3" id="vtText" maxlength="2564" aria-describedby="vtExample" placeholder="mở du túp&#10;tìm nhạc lofi&#10;đổi sang gu gồ"></textarea>
             <div class="vt-controls">
               <button type="button" id="vtTry">Thử câu</button>
@@ -1104,7 +1104,9 @@
     try {
       const { results } = await request('preview-command', { phrases });
       message('vtResult', results.map((r, i) => {
-        const target = r.actions.map(a => a.arg || (a.kind + ' ' + a.num)).join(' → ');
+        const target = r.actions.map(a => a.kind === 'rotate_display'
+          ? (a.arg === 'secondary' ? 'Màn hình phụ' : 'Màn hình chính') + ' · ' + a.num + '°'
+          : a.arg || (a.kind + ' ' + a.num)).join(' → ') || r.reply || '';
         const mode = !r.local ? 'Cần AI' : r.requiresPlanner ? 'Trên máy, sau đó cần AI' : 'Trên máy';
         return (i + 1) + '. ' + r.text + ' · ' + mode + (r.usedContext ? ' · nối tiếp' : '') +
           ' · ' + r.routeMs + ' ms' + (target ? '\n' + target : '');

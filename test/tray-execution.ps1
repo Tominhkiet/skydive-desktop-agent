@@ -32,7 +32,7 @@ $inputEngine | Add-Member ScriptMethod ExecuteActionPlanAsync {
 function Show-SafetyConfirmGate($eventData, $tag) { $script:cards.Add($eventData) }
 function Start-LiveAgentListening($message) { throw "Unexpected return to listening: $message" }
 
-function Test-TrayReply($kind, $json, [switch]$ExpectCard) {
+function Test-TrayReply($kind, $json, [switch]$ExpectCard, $ExpectedKind = 'key', $ExpectedArg = 'ctrl+w', $ExpectedNum = 0) {
   $script:cards = New-Object 'System.Collections.Generic.List[object]'
   $script:actionPlanRunning = $false
   $script:inputEngine.Calls = 0
@@ -57,8 +57,8 @@ function Test-TrayReply($kind, $json, [switch]$ExpectCard) {
   $items = $inputEngine.Items
   if ($cards.Count -ne 0 -or $inputEngine.Calls -ne 1 -or $hudPill.State -ne 'Acting' -or
       $items -isnot [SkydiveActionItem[]] -or $items.Length -ne 1 -or
-      $items[0].Kind -ne 'key' -or $items[0].Arg -ne 'ctrl+w') {
-    throw "Expected exactly one Ctrl+W and no confirmation for $kind"
+      $items[0].Kind -ne $ExpectedKind -or $items[0].Arg -ne $ExpectedArg -or $items[0].Num -ne $ExpectedNum) {
+    throw "Expected exactly one $ExpectedKind ($ExpectedArg, $ExpectedNum) and no confirmation for $kind"
   }
 }
 
@@ -74,4 +74,27 @@ foreach ($page in 'ms-settings:', 'ms-settings:sound', 'ms-settings:bluetooth', 
 }
 foreach ($page in 'ms-settings:other', 'ms-settings:sound?extra', 'ms-settings:display x', 'other:sound') {
   if ($pages.Invoke($null, @($page))) { throw "Unexpected settings page $page" }
+}
+
+# Exercise both tray response paths with the mock input engine above.
+Test-TrayReply transcribe_agent '{"text":"flip","instantPlan":{"ok":true,"done":true,"actions":[{"kind":"rotate_display","arg":"primary","num":180}]}}' -ExpectedKind rotate_display -ExpectedArg primary -ExpectedNum 180
+Test-TrayReply agent_step '{"type":"plan_done","done":true,"ok":true,"actions":[{"kind":"rotate_display","arg":"secondary","num":0}]}' -ExpectedKind rotate_display -ExpectedArg secondary -ExpectedNum 0
+
+foreach ($json in @(
+  '{"kind":"rotate_display","arg":"primary"}',
+  '{"kind":"rotate_display","arg":"other","num":180}',
+  '{"kind":"rotate_display","arg":"primary","num":"0"}',
+  '{"kind":"rotate_display","arg":"primary","num":false}',
+  '{"kind":"rotate_display","arg":"primary","num":90}',
+  '{"kind":"rotate_display","arg":"primary","num":0.1}',
+  '[{"kind":"rotate_display","arg":"primary","num":180},{"kind":"key","arg":"enter"}]'
+)) {
+  $summary = ''; $waitMs = 0; $opened = $typed = $false
+  try {
+    $actions = ConvertFrom-Json -InputObject $json
+    $null = Convert-ActionsToNativeItems $actions $null $null ([ref]$summary) ([ref]$waitMs) ([ref]$opened) ([ref]$typed)
+    throw 'Tray accepted an invalid display action'
+  } catch {
+    if ($_.Exception.Message -ne 'invalid_display_rotation') { throw }
+  }
 }

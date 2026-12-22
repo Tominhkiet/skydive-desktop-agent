@@ -69,6 +69,7 @@ export function createVoiceRuntime(dataDir, now = Date.now) {
       previous = nextTopic(previous, plan);
       return {
         text, usedContext, routeMs, local: Boolean(plan), requiresPlanner: !plan?.done,
+        ...(!plan?.actions?.length && plan?.reply ? { reply: plan.reply } : {}),
         actions: (plan?.actions || []).map(({ kind, arg, num }) => ({ kind, arg, num })),
       };
     });
@@ -102,7 +103,8 @@ export function createVoiceRuntime(dataDir, now = Date.now) {
   function prepare(turn, { sttMs, epoch, audioSec = 0, speculative = false, defer = false, viaStep = false }) {
     const timings = { route: 'local', sttMs: boundedMs(sttMs), routeMs: turn.routeMs, usedContext: turn.usedContext };
     const record = { turn, epoch, timings, audioSec, speculative, viaStep, seq: ++order, at: now() };
-    if ((defer || speculative) && turn.plan?.actions?.length) {
+    // Some actions need a verified Windows result even for older clients.
+    if ((defer || speculative || turn.plan?.requiresReceipt) && turn.plan?.actions?.length) {
       return { receiptId: register(record), timings };
     }
     if (!speculative) commit(record, true);
@@ -179,7 +181,7 @@ export async function handleVoiceTools({ req, res, path, runtime, readBody, send
     }
     if (path === '/api/voice/receipt') {
       const record = runtime.accept(body || {}, epoch());
-      if (record && !record.viaStep) onReceipt(record);
+      if (record && (!record.viaStep || record.turn?.plan?.requiresReceipt)) onReceipt(record);
       sendJson(res, 200, { ok: true, recorded: Boolean(record) });
       return;
     }

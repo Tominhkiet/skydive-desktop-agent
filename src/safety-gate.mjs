@@ -11,6 +11,7 @@ export const VERIFY_BUDGET_LIMIT = 3;
 
 export const VALID_ACTION_KINDS = Object.freeze([
   'open',
+  'rotate_display',
   'click',
   'click_id',
   'double_click',
@@ -715,6 +716,11 @@ function validateSingleActionSchema(action, ctx) {
         error: 'Action "key" requires a non-empty string key/arg',
       };
     }
+  } else if (kind === 'rotate_display') {
+    if (ctx.localVoice !== true || ctx.isContinuous || !['primary', 'secondary'].includes(action.arg) ||
+        (action.num !== 0 && action.num !== 180)) {
+      return { ok: false, code: 'INVALID_DISPLAY_ROTATION', error: 'Expected a local 0° or 180° display command.' };
+    }
   } else if (kind === 'open') {
     const target = action.target ?? action.arg;
     if (typeof target !== 'string' || target.trim().length === 0) {
@@ -816,7 +822,10 @@ export function validateActionBatch(actions, ctx = {}) {
   }
 
   // Phase 1: Atomic schema and bounds validation across all items
-  const schemaChecks = actions.map((action) => validateSingleActionSchema(action, ctx));
+  const schemaChecks = actions.map(action =>
+    action?.kind === 'rotate_display' && actions.length !== 1
+      ? { ok: false, code: 'INVALID_DISPLAY_ROTATION', error: 'Display rotation must run alone.' }
+      : validateSingleActionSchema(action, ctx));
   const firstFailureIndex = schemaChecks.findIndex((c) => !c.ok);
 
   if (firstFailureIndex !== -1) {
@@ -899,7 +908,7 @@ export function validateActionBatch(actions, ctx = {}) {
     };
   }
 
-  const hasWait = actions.some((a) => a.kind === 'wait');
+  const requiresFinalPlan = actions.some(a => a.kind === 'wait' || a.kind === 'rotate_display');
   const results = decisions.map((d, index) => ({
     index,
     status: 'allowed',
@@ -913,7 +922,7 @@ export function validateActionBatch(actions, ctx = {}) {
     allowed: true,
     blocked: false,
     requiresConfirm: false,
-    earlyActionAllowed: !hasWait,
+    earlyActionAllowed: !requiresFinalPlan,
     code: 'OK',
     error: null,
     results,
@@ -978,6 +987,10 @@ function areActionsEquivalent(a, b, clickRadius) {
 
   if (kind === 'type' || kind === 'type_enter') {
     return String(a.text ?? a.arg ?? '') === String(b.text ?? b.arg ?? '');
+  }
+
+  if (kind === 'rotate_display') {
+    return a.arg === b.arg && a.num === b.num;
   }
 
   if (kind === 'open') {
