@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-export const EXECUTION_MODES = Object.freeze(['standard', 'step_confirm', 'guide']);
+export const EXECUTION_MODES = Object.freeze(['standard', 'step_confirm', 'guide', 'full_access']);
 
 export const MAX_BLOCK_STEPS = 3;
 export const MAX_CONTINUOUS_BLOCK_STEPS = 6;
@@ -298,6 +298,7 @@ function normalizeExecutionMode(rawMode) {
   if (rawMode === undefined || rawMode === null || rawMode === '') {
     return 'standard';
   }
+  if (rawMode === 'full_access') return 'full_access';
   const s = String(rawMode).trim().toLowerCase().replace(/[\s-]+/g, '_');
   if (s === 'standard') return 'standard';
   if (s === 'step_confirm' || s === 'stepconfirm') return 'step_confirm';
@@ -467,7 +468,7 @@ function inspectHardcodedDestructiveFloor(action, ctx) {
     return {
       code: 'DESTRUCTIVE_FLOOR_KEY',
       matchedRule: 'kind:type_enter',
-      reason: 'type_enter submits with Enter and hits the unwaivable destructive floor',
+      reason: 'type_enter submits with Enter and requires confirmation in this mode',
     };
   }
 
@@ -522,8 +523,8 @@ function inspectHardcodedDestructiveFloor(action, ctx) {
 }
 
 /**
- * Evaluates a single desktop action against the hardcoded unwaivable destructive
- * floor and active execution mode ('standard' | 'step_confirm' | 'guide').
+ * Classify the action even when full_access allows it without a prompt.
+ * The caller still validates action syntax and enforces execution limits.
  *
  * @param {object} action
  * @param {object} [ctx]
@@ -578,8 +579,7 @@ export function evaluateActionSafety(action, ctx = {}) {
     };
   }
 
-  // standard mode
-  if (destructive) {
+  if (destructive && mode !== 'full_access') {
     return {
       allowed: false,
       blocked: false,
@@ -598,11 +598,11 @@ export function evaluateActionSafety(action, ctx = {}) {
     allowed: true,
     blocked: false,
     requiresConfirm: false,
-    destructive: false,
+    destructive,
     mode,
     code: 'ALLOW',
-    reason: 'Routine action allowed in standard mode',
-    matchedRule: null,
+    reason: mode === 'full_access' ? 'Action allowed in full_access mode' : 'Routine action allowed in standard mode',
+    matchedRule: floorHit?.matchedRule ?? null,
     presentationId: null,
     waivable: true,
   };

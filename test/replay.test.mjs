@@ -130,7 +130,7 @@ class MockWebSocket {
 
 describe('1. safety-gate.mjs', () => {
   it('exposes canonical EXECUTION_MODES and enforces Electron/browser class guard', () => {
-    assert.deepEqual(EXECUTION_MODES, ['standard', 'step_confirm', 'guide']);
+    assert.deepEqual(EXECUTION_MODES, ['standard', 'step_confirm', 'guide', 'full_access']);
 
     // Generic Electron/Chromium/Gecko classes WITHOUT browser title suffixes must be rejected
     assert.equal(isBrowserWindow('Chrome_WidgetWin_1', 'server.mjs - Visual Studio Code'), false);
@@ -152,7 +152,7 @@ describe('1. safety-gate.mjs', () => {
     assert.equal(isBrowserWindow('MozillaWindowClass', 'MDN | Firefox'), true);
   });
 
-  it('enforces hardcoded unwaivable destructive floor for keys, control chars, shell commands, and multilingual labels', () => {
+  it('requires confirmation in standard mode for sensitive keys, control chars, shell commands, and multilingual labels', () => {
     const destructiveKeys = ['delete', 'del', 'enter', 'return', 'ctrl+w', 'ctrl+q', 'alt+f4'];
     for (const k of destructiveKeys) {
       const res = evaluateActionSafety({ kind: 'key', arg: k }, { mode: 'standard' });
@@ -1061,6 +1061,13 @@ describe('6. realtime-driver.mjs', () => {
 });
 
 describe('7. Native C# SkydiveNative.dll integration (via PowerShell)', () => {
+  it('delivers a single voice action once and honors requested confirmation in the Windows tray', () => {
+    execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
+      '-File', path.join(ROOT_DIR, 'test', 'tray-execution.ps1'),
+    ], { timeout: 30_000, windowsHide: true });
+  });
+
   it('builds/caches SkydiveNative.dll (<30ms cached) and verifies FrameSignature, CompareRoiAntiFlicker, RecheckNoDrift, RateConverter, VoiceGateVad, EchoGate, and ClapStopDetector', () => {
     const buildScript = path.join(ROOT_DIR, 'native', 'Build-SkydiveNative.ps1');
     assert.ok(fs.existsSync(buildScript), `Build script missing: ${buildScript}`);

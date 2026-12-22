@@ -113,6 +113,8 @@ const defaultSttEngine = process.env.STT_ENGINE?.trim().toLowerCase()
   || (existsSync(join(PHO_ROOT, 'config.json')) ? 'phowhisper' : 'provider');
 if (!VALID_STT_ENGINES.has(defaultSttEngine)) throw new Error('STT_ENGINE must be phowhisper or provider');
 
+// An explicit but invalid configuration must not enable unattended execution.
+const configuredMode = process.env.SKYDIVE_EXECUTION_MODE ?? 'full_access';
 const DEFAULT_SETTINGS = {
   sttEngine: defaultSttEngine,
   provider: VALID_PROVIDERS.has(process.env.SKYDIVE_PROVIDER) ? process.env.SKYDIVE_PROVIDER : 'auto',
@@ -126,9 +128,7 @@ const DEFAULT_SETTINGS = {
   hotkeyPreset: 'F9',
   voiceMode: 'agent',
   voiceAutoEnter: false,
-  executionMode: VALID_EXECUTION_MODES.has(process.env.SKYDIVE_EXECUTION_MODE)
-    ? process.env.SKYDIVE_EXECUTION_MODE
-    : 'standard',
+  executionMode: VALID_EXECUTION_MODES.has(configuredMode) ? configuredMode : 'standard',
   pacing: VALID_PACINGS.has(process.env.SKYDIVE_PACING) ? process.env.SKYDIVE_PACING : 'standard',
   sessionBudgetUsd: Math.max(0.05, Math.min(1000, Number(process.env.SKYDIVE_BUDGET_USD) || 5)),
 };
@@ -138,7 +138,7 @@ function loadSettings() {
   if (existsSync(SETTINGS_PATH)) {
     try {
       const saved = JSON.parse(readFileSync(SETTINGS_PATH, 'utf8'));
-      if (saved && typeof saved === 'object') {
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
         if (VALID_STT_ENGINES.has(saved.sttEngine)) merged.sttEngine = saved.sttEngine;
         if (VALID_PROVIDERS.has(saved.provider)) merged.provider = saved.provider;
         if (typeof saved.openaiBaseUrl === 'string' && saved.openaiBaseUrl.trim()) merged.openaiBaseUrl = saved.openaiBaseUrl.trim();
@@ -151,13 +151,19 @@ function loadSettings() {
         if (VALID_HOTKEYS.has(saved.hotkeyPreset)) merged.hotkeyPreset = saved.hotkeyPreset;
         if (VALID_MODES.has(saved.voiceMode)) merged.voiceMode = saved.voiceMode;
         if (typeof saved.voiceAutoEnter === 'boolean') merged.voiceAutoEnter = saved.voiceAutoEnter;
-        if (VALID_EXECUTION_MODES.has(saved.executionMode)) merged.executionMode = saved.executionMode;
+        if (Object.hasOwn(saved, 'executionMode')) {
+          merged.executionMode = VALID_EXECUTION_MODES.has(saved.executionMode) ? saved.executionMode : 'standard';
+        }
         if (VALID_PACINGS.has(saved.pacing)) merged.pacing = saved.pacing;
         if (typeof saved.sessionBudgetUsd === 'number' && Number.isFinite(saved.sessionBudgetUsd) && saved.sessionBudgetUsd >= 0.05 && saved.sessionBudgetUsd <= 1000) {
           merged.sessionBudgetUsd = Math.round(saved.sessionBudgetUsd * 100) / 100;
         }
+      } else if (merged.executionMode === 'full_access') {
+        merged.executionMode = 'standard';
       }
-    } catch {}
+    } catch {
+      if (merged.executionMode === 'full_access') merged.executionMode = 'standard';
+    }
   }
   return merged;
 }
@@ -2229,12 +2235,9 @@ const server = http.createServer(async (req, res) => {
     if (typeof body.voiceAutoEnter === 'boolean') {
       settings.voiceAutoEnter = body.voiceAutoEnter;
     }
-    if (body.executionMode !== undefined) {
-      if (!VALID_EXECUTION_MODES.has(body.executionMode)) {
-        sendJson(res, 400, { error: 'Invalid executionMode (must be standard, step_confirm, or guide)' });
-        return;
-      }
-      settings.executionMode = body.executionMode;
+    if (body.executionMode !== undefined && !VALID_EXECUTION_MODES.has(body.executionMode)) {
+      sendJson(res, 400, { error: 'Invalid executionMode. Expected one of ' + EXECUTION_MODES.join(', ') });
+      return;
     }
     if (body.pacing !== undefined) {
       if (!VALID_PACINGS.has(body.pacing)) {
@@ -2253,6 +2256,11 @@ const server = http.createServer(async (req, res) => {
       sessionMeter.maxSessionMicroUsd = usdToMicroUsd(settings.sessionBudgetUsd);
     }
 
+    if (body.executionMode !== undefined && body.executionMode !== settings.executionMode) {
+      settings.executionMode = body.executionMode;
+      // Discard pending work instead of replaying it under the new mode.
+      if (runtimeStats.pendingConfirm || inFlightControllers.size) interruptSession('execution_mode_changed');
+    }
     if (body.sttEngine !== undefined) {
       settings.sttEngine = body.sttEngine;
       if (settings.sttEngine === 'phowhisper') phoWhisper.start();
@@ -3174,8 +3182,8 @@ const server = http.createServer(async (req, res) => {
     const onPartialText = wantNdjsonStream
       ? partial => {
           if (res.destroyed || res.writableEnded || runtimeStats.executionEpoch !== stepEpoch) return;
-          // Never emit early_action outside standard mode
-          if (settings.executionMode !== 'standard') return;
+          // Only stream routine actions. Sensitive actions wait for the complete plan.
+          if (settings.executionMode !== 'standard' && settings.executionMode !== 'full_access') return;
           const extracted = extractCompletedActionsFromPartialJson(partial);
           while (inspectedRawCount < extracted.length && !earlyHalted && earlyDispatched.length < maxBatchLimit) {
             const cand = extracted[inspectedRawCount];

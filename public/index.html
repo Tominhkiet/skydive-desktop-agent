@@ -324,16 +324,17 @@
 
     <div class="grid">
       <section class="card half">
-        <h2>1. Phim tat, Safety Gate &amp; Dieu khien</h2>
-        <p class="sub">Chon che do an toan (standard / step_confirm / guide), toc do thao tac (pacing) va ngan sach phien.</p>
+        <h2>1. Phím tắt và quyền điều khiển</h2>
+        <p class="sub" id="executionModeHint" aria-live="polite">Chọn quyền thực thi, tốc độ thao tác và ngân sách phiên.</p>
 
         <div class="field-grid">
           <label class="field" for="executionMode">
-            <span>Execution Mode (Safety Gate)</span>
-            <select id="executionMode">
-              <option value="standard">standard (Chan destructive + xac nhan vat ly)</option>
-              <option value="step_confirm">step_confirm (Xac nhan moi thao tac)</option>
-              <option value="guide">guide (Chi huong dan, khong tiem input)</option>
+            <span>Quyền thực thi</span>
+            <select id="executionMode" aria-describedby="executionModeHint">
+              <option value="full_access">Toàn quyền (không cần duyệt)</option>
+              <option value="standard">Tiêu chuẩn</option>
+              <option value="step_confirm">Duyệt từng bước</option>
+              <option value="guide">Chỉ hướng dẫn</option>
             </select>
           </label>
 
@@ -648,8 +649,15 @@
         ? 'Đã phát hiện phiên đăng nhập Codex CLI.'
         : p.hasApiKey ? 'Đã lưu API key.' : 'Nhập API key hoặc chạy codex login để dùng AI. PhoWhisper không cần đăng nhập.';
 
+      const executionMode = st.executionMode || 'full_access';
+      $('executionMode').value = executionMode;
+      $('executionModeHint').textContent = ({
+        full_access: 'Lệnh chạy ngay, kể cả khi gửi nội dung, đóng cửa sổ hoặc xóa dữ liệu.',
+        standard: 'Skydive hỏi trước khi thực hiện các thao tác như gửi nội dung hoặc xóa dữ liệu.',
+        step_confirm: 'Skydive chờ bạn duyệt từng thao tác, trừ bước chờ.',
+        guide: 'Skydive chỉ hướng dẫn, không điều khiển chuột hay bàn phím.',
+      })[executionMode];
       if (!formDirty) {
-        $('executionMode').value = st.executionMode || 'standard';
         $('pacing').value = st.pacing || 'standard';
         $('sessionBudgetUsd').value = Number(st.sessionBudgetUsd ?? 5).toFixed(2);
         $('hotkeyPreset').value = st.hotkeyPreset || 'F9';
@@ -734,7 +742,17 @@
       }
     }
 
-    $('executionMode').onchange = e => pushQuickPref({ executionMode: e.target.value }, 'Da doi Execution Mode sang ' + e.target.value + '.');
+    $('executionMode').onchange = async e => {
+      const mode = e.target.value;
+      try {
+        const next = await apiPost('/api/settings', { executionMode: mode });
+        render(next);
+        showNotice('Đã chuyển sang ' + $('executionMode').selectedOptions[0].textContent + '.');
+      } catch (err) {
+        if (latestState) render(latestState);
+        showNotice(err.message, true);
+      }
+    };
     $('pacing').onchange = e => pushQuickPref({ pacing: e.target.value }, 'Da doi Pacing sang ' + e.target.value + '.');
     $('sessionBudgetUsd').onchange = e => {
       const val = Number(e.target.value);
@@ -757,7 +775,6 @@
           openaiApiKey: $('openaiApiKey').value,
           openaiVisionModel: $('openaiVisionModel').value,
           codexCliModel: $('codexCliModel').value,
-          executionMode: $('executionMode').value,
           pacing: $('pacing').value,
           sessionBudgetUsd: Number($('sessionBudgetUsd').value) || 5,
         });

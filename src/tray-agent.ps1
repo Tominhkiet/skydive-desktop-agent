@@ -277,7 +277,7 @@ $script:hotkeyEnabled       = $true
 $script:hotkeyPreset        = 'F9'
 $script:voiceMode           = 'agent'
 $script:voiceAutoEnter      = $false
-$script:executionMode       = 'standard'
+$script:executionMode       = 'full_access'
 $script:pacing              = 'standard'
 $script:registeredHotkeySig = ''
 $script:voiceBusy           = $false
@@ -548,7 +548,7 @@ function Convert-ActionsToNativeItems($Actions, $UiMarkMap, $Focus, [ref]$Summar
   }
 
   $SummaryOut.Value = ($summaries -join ', ')
-  return $nativeList.ToArray()
+  return ,$nativeList.ToArray()
 }
 
 function Apply-OverlayAnnotations($AnnotationsObj) {
@@ -1003,11 +1003,15 @@ function Complete-SafetyConfirmDecision([switch]$Approved) {
     return
   }
 
-  [void](Invoke-AgentApi '/api/session/confirm' @{
+  $accepted = Invoke-AgentApi '/api/session/confirm' @{
     presentationId   = $presId
     approved         = $true
     physicalAttested = $true
-  })
+  }
+  if (-not $accepted) {
+    Start-LiveAgentListening 'Confirmation expired or cancelled.'
+    return
+  }
 
   # Execute the confirmed action off the UI thread
   $sumText = ''
@@ -1271,7 +1275,8 @@ function Complete-PendingHttpJob($Job) {
         }
         $ipReply = if ($ip.reply) { ([string]$ip.reply).Trim() } else { "Executed: $txt" }
         if ($ip.subgoals) { $script:agentSubgoals = @($ip.subgoals) }
-        $ipActs = if ($ip.actions) { @($ip.actions) } else { @() }
+        # Preserve single-action arrays when Windows PowerShell unwraps pipeline output.
+        $ipActs = @(if ($ip.actions) { $ip.actions })
 
         if ($ip.requiresConfirm -eq $true -and $ipActs.Count -gt 0) {
           $confEv = @{
@@ -1416,7 +1421,7 @@ function Complete-PendingHttpJob($Job) {
       if ($plan.subgoals) { $script:agentSubgoals = @($plan.subgoals) }
       $finishOnSuccess = ($plan.finishOnSuccess -eq $true -or $plan.finish_on_success -eq $true)
 
-      $acts = if ($plan.actions) { @($plan.actions) } else { @() }
+      $acts = @(if ($plan.actions) { $plan.actions })
       $alreadyRan = [int]$tag.EarlyCount
       $remActs = @()
       if ($acts.Count -gt $alreadyRan) {
@@ -2053,6 +2058,12 @@ function Update-TrayState {
   }
   $script:voiceAutoEnter = ($st.voiceAutoEnter -eq $true)
   if ($st.executionMode) { $script:executionMode = [string]$st.executionMode }
+  if ($script:pendingConfirmCtx -and -not $st.pendingConfirm) {
+    # A mode change or interruption invalidates the card without executing it.
+    $script:pendingConfirmCtx = $null
+    if ($script:hudPill.IsConfirmActive) { $script:hudPill.CancelConfirmCard() }
+    if ($script:agentLiveOpen) { Start-LiveAgentListening 'Previous action cancelled.' }
+  }
   if ($st.pacing) { $script:pacing = [string]$st.pacing }
   if ($null -ne $st.executionEpoch) {
     $srvEpoch = [int64]$st.executionEpoch

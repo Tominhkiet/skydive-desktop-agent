@@ -6,8 +6,17 @@ Zero external npm dependencies (runs directly on Node.js 20+ and native Windows 
 ## Key Capabilities (v2.0.0)
 
 ### 1. Safety Gate, Execution Modes & Physical Takeover
-- **Three Execution Modes**: `standard` (routine actions run, destructive floor requires physical confirmation), `step_confirm` (every non-wait action requires physical confirmation), and `guide` (read-only guidance, zero input injection).
-- **Unwaivable Destructive Floor**: Hardcoded gate covering destructive keys/chords (`Delete`, `Enter`, `Alt+F4`, `Ctrl+W`, `type_enter`, non-editable `Backspace`), control characters, shell/system commands (`rm`, `Remove-Item`, `format`, `diskpart`, `shutdown`, etc.), and multilingual destructive UI labels (EN/ZH/JA/KO/ES/FR/DE/PT/RU/VI).
+**New installs default to Toàn quyền (`full_access`).** Valid voice and desktop commands run without approval. A misheard command can send content, close a tab, or delete data immediately. Use the mic preview to check recognition without executing a command.
+
+Change **Quyền thực thi** in the control panel at [127.0.0.1:17890](http://127.0.0.1:17890/) to switch modes. Switching cancels any pending approval without running it. Existing installations keep the mode saved in `data/settings.local.json`. With no saved choice, `SKYDIVE_EXECUTION_MODE` in `.env` sets the initial mode.
+
+| Mode | Behavior |
+| --- | --- |
+| `full_access` (default) | Runs valid commands without a confirmation card, including multi-step plans. |
+| `standard` | Prompts for sensitive shortcuts, submissions, commands, and target labels. |
+| `step_confirm` | Prompts before each action except ordinary waits. |
+| `guide` | Provides guidance without injecting input. |
+
 - **Atomic Batch Validation & Circuit Breakers**: Validates the full action batch before executing any item (max 3 actions per standard block, max 6 in continuous mode), paired with `RepeatGuard`, `ProgressGuard`, `VerifyBudget`, and non-retryable `applied_unverified` receipts.
 - **LL Hook Physical Takeover (`WH_MOUSE_LL` / `WH_KEYBOARD_LL`)**: Physical mouse movement or keypress bumps `ExecutionEpoch` immediately, cancelling in-flight LLM/STT requests and blocking stale actions. Physical confirmation cards enforce `physicalAttested === true` and pre-click anti-drift verification.
 - **Electron Browser Guard**: Guards browser shortcuts (`Ctrl+T/W/R/Tab`, `Alt+Left/Right`) with `isBrowserWindow(winClass, title)` so VS Code, Discord, and other Chromium/Electron apps never receive stray tab hotkeys.
