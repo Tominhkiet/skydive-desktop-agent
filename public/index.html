@@ -307,6 +307,26 @@
       border-radius: 4px;
       font-size: 0.82rem;
     }
+    .voice-tools{--vt-line:var(--border);--vt-text:var(--text);--vt-bg:var(--surface-alt);--vt-accent:var(--accent);--vt-muted:var(--muted)}
+    .voice-tools{margin:6px 0;border:1px solid var(--vt-line);border-radius:12px;min-width:0;font-size:14px;line-height:1.5;color:var(--vt-text)}
+    .voice-tools summary{padding:12px 14px;font-weight:650;cursor:pointer;overflow-wrap:anywhere}
+    .voice-tools summary::marker{color:var(--vt-accent)}
+    .voice-tools .vt-layout{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:20px;padding:4px 14px 12px}
+    .voice-tools label{display:block;margin:0 0 4px;font-weight:600;color:inherit;font-size:14px}
+    .voice-tools p{font-size:13px;margin:3px 0 9px;color:var(--vt-muted);line-height:1.5}
+    .voice-tools textarea{box-sizing:border-box;display:block;width:100%;min-width:0;resize:vertical;min-height:90px;line-height:1.55;padding:9px 11px;font-family:inherit;font-size:14px;color:inherit;border:1px solid var(--vt-line);border-radius:8px;background:var(--vt-bg)}
+    .voice-tools textarea:focus-visible,.voice-tools summary:focus-visible{outline:2px solid var(--vt-accent);outline-offset:2px}
+    .voice-tools .vt-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:8px}
+    .voice-tools button{margin:0;min-height:34px;cursor:pointer;white-space:normal}
+    .voice-tools button:disabled{cursor:wait;opacity:.6}
+    .voice-tools output{display:block;white-space:pre-line;overflow-wrap:anywhere;font-size:13px;margin-top:6px}
+    .voice-tools output[data-error="true"]{color:var(--danger)}
+    .voice-tools .vt-state{padding:12px 14px;border-top:1px solid var(--vt-line);overflow-wrap:anywhere}
+    .voice-tools .vt-state p{margin-bottom:6px}
+    .voice-tools .vt-times{display:flex;flex-wrap:wrap;gap:7px;font-size:13px;font-variant-numeric:tabular-nums}
+    .voice-tools .vt-times span{background:var(--vt-bg);padding:5px 9px;border-radius:6px;border:1px solid var(--vt-line)}
+    .voice-tools .vt-summary{font-weight:400;color:var(--vt-muted);margin-left:6px;font-size:12px}
+    @media(max-width:500px){.voice-tools .vt-summary{display:block;margin:4px 0 0 14px}}
   </style>
 </head>
 <body>
@@ -495,6 +515,36 @@
           <button type="button" id="clearSessionBtn">Xoa ngu canh phien</button>
         </div>
 
+      <details class="voice-tools" id="voiceTools">
+        <summary>Lệnh tiếng Việt <span class="vt-summary">Từ điển · Thử câu · Độ trễ</span></summary>
+        <div class="vt-layout">
+          <div>
+            <label for="vtWords">Từ điển trên máy</label>
+            <p id="vtWordHint">Mỗi dòng ghi cách máy nghe = cách viết đúng. Dùng cho tên ứng dụng, từ khóa và từ mở đầu “tìm”.</p>
+            <textarea rows="3" id="vtWords" spellcheck="false" aria-describedby="vtWordHint" placeholder="ống nhạc = YouTube&#10;phở quýt pờ = PhoWhisper" disabled></textarea>
+            <div class="vt-controls">
+              <button type="button" id="vtSave" disabled>Lưu từ điển</button>
+              <button type="button" id="vtUndo" disabled>Hoàn tác sửa</button>
+            </div>
+            <output id="vtSaved" role="status"></output>
+          </div>
+          <div>
+            <label for="vtText">Thử lệnh, không thực thi</label>
+            <p id="vtExample">Mỗi dòng là một câu nối tiếp. Thử riêng tối đa 5 câu, không làm thay đổi phiên đang chạy.</p>
+            <textarea rows="3" id="vtText" maxlength="2564" aria-describedby="vtExample" placeholder="mở du túp&#10;tìm nhạc lofi&#10;đổi sang gu gồ"></textarea>
+            <div class="vt-controls">
+              <button type="button" id="vtTry">Thử câu</button>
+              <button type="button" id="vtSample">Dùng ví dụ</button>
+            </div>
+            <output id="vtResult" role="status"></output>
+          </div>
+        </div>
+        <div class="vt-state">
+          <strong id="vtRoute">Lệnh gần nhất</strong>
+          <p id="vtContext">Ngữ cảnh tìm kiếm tự hết hạn sau 2 phút.</p>
+          <div class="vt-times" id="vtLatency"></div>
+        </div>
+      </details>
         <div id="feedbackBox" class="notice" hidden></div>
 
         <div id="turnList" class="turn-list" style="margin-top:14px">
@@ -965,6 +1015,104 @@
         showNotice('Phien da bi ngat (Epoch ' + d.executionEpoch + '): ' + (d.reason || 'interrupted'));
       } catch {}
     });
+
+;(() => {
+  const panel = $('voiceTools');
+  const words = $('vtWords');
+  let saved = null;
+  let loading = false;
+  let timer;
+  async function request(path, body) {
+    const res = await fetch('/api/voice/' + path, {
+      method: body ? 'POST' : 'GET', headers: { 'X-Skydive-Token': TOKEN, 'Content-Type': 'application/json' }, cache: 'no-store',
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Không thể kết nối Skydive.');
+    return data;
+  }
+  function message(id, text, error = false) {
+    const el = $(id);
+    el.textContent = text;
+    el.dataset.error = String(error);
+  }
+  const formatWords = rows => rows.map(row => row.from + ' = ' + row.to).join('\n');
+  function showMetrics({ timings, context }) {
+    const last = timings[0];
+    $('vtContext').textContent = context
+      ? 'Đang nhớ ' + context.platform + (context.query ? ' · ' + context.query : '') + ' · còn ' + Math.max(0, Math.ceil((context.expiresAt - Date.now()) / 1000)) + ' giây'
+      : 'Chưa có ngữ cảnh. Tên ứng dụng và từ khóa được nhớ trong 2 phút.';
+    $('vtRoute').textContent = last
+      ? (last.route === 'local' ? 'Xử lý trên máy' : 'Lập kế hoạch bằng AI') + (last.success === false ? ' · chưa thực hiện được' : '') + ' · ' + new Date(last.at).toLocaleTimeString('vi-VN')
+      : 'Chưa có số đo từ lệnh thực tế';
+    const chips = [];
+    if (last) {
+      for (const [key, label] of [['sttMs', 'Nhận dạng'], ['routeMs', 'Hiểu lệnh'], ['planMs', 'Lập kế hoạch'], ['executionMs', 'Thao tác'], ['sinceFinalMs', 'Từ lúc nói xong']]) {
+        if (!Number.isFinite(last[key])) continue;
+        const chip = document.createElement('span');
+        chip.textContent = label + ' ' + last[key].toLocaleString('vi-VN', { maximumFractionDigits: 2 }) + ' ms';
+        chips.push(chip);
+      }
+    }
+    $('vtLatency').replaceChildren(...chips);
+  }
+  async function refresh() {
+    if (!panel.open || document.hidden || loading) return;
+    loading = true;
+    try {
+      const data = await request('tools');
+      showMetrics(data);
+      if (saved === null) {
+        saved = formatWords(data.entries);
+        words.value = saved;
+        words.disabled = $('vtSave').disabled = $('vtUndo').disabled = false;
+        message('vtSaved', data.loadError || data.entries.length + ' mục đã lưu trên máy.', Boolean(data.loadError));
+      }
+    } catch (err) {
+      if (saved === null) message('vtSaved', err.message, true);
+      $('vtRoute').textContent = 'Chưa kết nối được. Thử tải lại trang.';
+    } finally { loading = false; }
+  }
+  panel.addEventListener('toggle', () => {
+    clearInterval(timer);
+    if (panel.open) {
+      refresh();
+      timer = setInterval(refresh, 3000);
+    }
+  });
+  $('vtUndo').onclick = () => { words.value = saved; message('vtSaved', 'Đã trở về bản lưu gần nhất.'); };
+  $('vtSave').onclick = async () => {
+    try {
+      $('vtSave').disabled = true;
+      const entries = words.value.split(/\r?\n/).filter(line => line.trim()).map((line, index) => {
+        const pair = line.split('=');
+        if (pair.length !== 2) throw new Error('Dòng ' + (index + 1) + ' cần đúng một dấu =.');
+        return { from: pair[0].trim(), to: pair[1].trim() };
+      });
+      const data = await request('dictionary', { entries });
+      saved = formatWords(data.entries);
+      words.value = saved;
+      message('vtSaved', 'Đã lưu ' + data.entries.length + ' mục. Có hiệu lực ngay.');
+    } catch (err) { message('vtSaved', err.message, true); }
+    finally { $('vtSave').disabled = false; }
+  };
+  $('vtSample').onclick = () => { $('vtText').value = $('vtText').placeholder; $('vtText').focus(); };
+  $('vtTry').onclick = async () => {
+    const phrases = $('vtText').value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    if (!phrases.length || phrases.length > 5) return message('vtResult', 'Nhập từ 1 đến 5 câu.', true);
+    $('vtTry').disabled = true;
+    try {
+      const { results } = await request('preview-command', { phrases });
+      message('vtResult', results.map((r, i) => {
+        const target = r.actions.map(a => a.arg || (a.kind + ' ' + a.num)).join(' → ');
+        const mode = !r.local ? 'Cần AI' : r.requiresPlanner ? 'Trên máy, sau đó cần AI' : 'Trên máy';
+        return (i + 1) + '. ' + r.text + ' · ' + mode + (r.usedContext ? ' · nối tiếp' : '') +
+          ' · ' + r.routeMs + ' ms' + (target ? '\n' + target : '');
+      }).join('\n\n'));
+    } catch (err) { message('vtResult', err.message, true); }
+    finally { $('vtTry').disabled = false; }
+  };
+})();
   </script>
 </body>
 </html>

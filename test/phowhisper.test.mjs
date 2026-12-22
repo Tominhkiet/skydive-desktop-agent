@@ -158,9 +158,10 @@ test('HTTP voice routing', { timeout: 15000 }, async t => {
     assert.equal(buildStatusPayload().stats.totalCount, 0);
     text = 'mở du túp';
     const paste = await voice('paste');
-    assert.equal(paste.text, 'mở YouTube');
+    assert.equal(paste.text, text, 'dictation preserves the original transcript');
     assert.equal(paste.reply, null);
     const agent = await voice('agent', { 'X-Speculative': '1' });
+    assert.equal(agent.text, 'mở YouTube');
     assert.equal(agent.speculative, true);
     assert.equal(agent.instantPlan.fastPath, true);
     text = 'dừng lại.';

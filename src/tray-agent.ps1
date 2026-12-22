@@ -700,10 +700,11 @@ function Handle-VoiceSegmentFromEngine([byte[]]$WavBytes, [double]$AudioSec, [sw
   if ($script:agentContinuous -and $script:agentStepBusy) {
     if ($IsSpeculative -or $null -ne $script:bargeInHttpJob) { return }
     $bHdrs = @(
+      'X-Voice-Steer', '1',
       'X-Audio-Sec', ([string][Math]::Round($AudioSec, 2)),
       'X-Window-Context-B64', $winB64,
       'X-Active-Window-Class', ([string]$focus.WindowClass),
-      'X-Active-Window-Title', ([string]$focus.Title),
+      'X-Window-Title-B64', ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$focus.Title))),
       'X-Active-Hwnd', ([string]$focus.Hwnd.ToInt64()),
       'X-Epoch', ([string]$epoch)
     )
@@ -730,15 +731,16 @@ function Handle-VoiceSegmentFromEngine([byte[]]$WavBytes, [double]$AudioSec, [sw
       try { $script:speculativeHttpJob.Abort() } catch {}
     }
     $specHdrs = @(
+      'X-Voice-Receipt', '1',
       'X-Speculative', '1',
       'X-Audio-Sec', ([string][Math]::Round($AudioSec, 2)),
       'X-Window-Context-B64', $winB64,
       'X-Active-Window-Class', ([string]$focus.WindowClass),
-      'X-Active-Window-Title', ([string]$focus.Title),
+      'X-Window-Title-B64', ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$focus.Title))),
       'X-Active-Hwnd', ([string]$focus.Hwnd.ToInt64()),
       'X-Epoch', ([string]$epoch)
     )
-    $specTag = @{ AudioSec = $AudioSec; Epoch = $epoch }
+    $specTag = @{ AudioSec = $AudioSec; Epoch = $epoch; Hwnd = $focus.Hwnd.ToInt64() }
     $script:speculativeHttpJob = [SkydiveHttpJob]::StartPost(
       'transcribe_speculative',
       "$baseUrl/api/voice/transcribe",
@@ -757,11 +759,23 @@ function Handle-VoiceSegmentFromEngine([byte[]]$WavBytes, [double]$AudioSec, [sw
   }
 
   # Confirmed end-of-speech segment
-  $framePack = Get-RollingAgentFrames -IncludeUiaAndCrop
+  $finalUtc = [DateTime]::UtcNow
+  # Skip the UI tree and screenshot for completed one-step voice commands.
+  $framePack = $null
+  if ($null -ne $script:speculativeHttpJob) {
+    $prior = $script:speculativeHttpJob
+    if ($prior.Tag.Epoch -ne $epoch -or $AudioSec - $prior.Tag.AudioSec -gt 0.38 -or
+        $prior.Tag.Hwnd -ne $focus.Hwnd.ToInt64() -or ($prior.Done -and $prior.StatusCode -ne 200)) {
+      try { $prior.Abort() } catch {}
+      $script:speculativeHttpJob = $null
+    }
+  }
   if ($null -ne $script:speculativeHttpJob -and -not $script:speculativeHttpJob.Aborted) {
     $specJob = $script:speculativeHttpJob
     $script:speculativeHttpJob = $null
     $specJob.Tag.FramePack = $framePack
+    $specJob.Tag.Focus = $focus
+    $specJob.Tag.FinalUtc = $finalUtc
     $specJob.JobKind = 'transcribe_agent_spec'
     $script:agentStepBusy = $true
     $script:voiceBusy = $true
@@ -779,14 +793,15 @@ function Handle-VoiceSegmentFromEngine([byte[]]$WavBytes, [double]$AudioSec, [sw
   $script:hudPill.SetState('Thinking', 'Transcribing speech...')
 
   $hdrs = @(
+    'X-Voice-Receipt', '1',
     'X-Audio-Sec', ([string][Math]::Round($AudioSec, 2)),
     'X-Window-Context-B64', $winB64,
     'X-Active-Window-Class', ([string]$focus.WindowClass),
-    'X-Active-Window-Title', ([string]$focus.Title),
+    'X-Window-Title-B64', ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$focus.Title))),
     'X-Active-Hwnd', ([string]$focus.Hwnd.ToInt64()),
     'X-Epoch', ([string]$epoch)
   )
-  $utterTag = @{ FramePack = $framePack; AudioSec = $AudioSec; Epoch = $epoch }
+  $utterTag = @{ FramePack = $framePack; Focus = $focus; FinalUtc = $finalUtc; AudioSec = $AudioSec; Epoch = $epoch }
   $script:pendingHttpJob = [SkydiveHttpJob]::StartPost(
     'transcribe_agent',
     "$baseUrl/api/voice/transcribe",
@@ -847,6 +862,33 @@ function Show-SafetyConfirmGate($ConfirmEvent, $StepTag) {
 
 $script:activeActionCtx = $null
 
+# Report the outcome on a worker thread without delaying the next utterance.
+function Send-VoiceReceipt($Context, $Result) {
+  if (-not $Context.ReceiptId) { return }
+  try {
+    $now = [DateTime]::UtcNow
+    $token = Get-ControlToken
+    if (-not $token) { return }
+    $elapsed = [double]$Context.EarlyExecutionMs
+    if ($Context.ExecuteUtc) { $elapsed += ($now - $Context.ExecuteUtc).TotalMilliseconds }
+    $report = @{
+      receiptId = [string]$Context.ReceiptId
+      ok = [bool]($Result.Ok -and -not $Context.EarlyFailed -and -not $Result.Aborted -and -not $Result.AppliedUnverified -and
+        $Result.ExecutedCount -gt 0 -and $Context.Epoch -eq [SkydiveExecutionState]::CurrentEpoch -and
+        -not $script:agentAbortRequested -and $script:agentLiveOpen)
+      executionMs = [Math]::Round($elapsed, 1)
+      sinceFinalMs = $(if ($Context.FinalUtc) { [Math]::Round(($now - $Context.FinalUtc).TotalMilliseconds, 1) } else { $null })
+    }
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Compress))
+    [void][SkydiveHttpJob]::StartPost(
+      'voice_receipt', "$baseUrl/api/voice/receipt", $token, $baseUrl,
+      'application/json', '', $bytes, 2500, $null, $null, $false
+    )
+  } catch {
+    # Never repeat a desktop action because timing collection failed.
+  }
+}
+
 function Complete-NativeActionPlan($execRes) {
   $script:actionPlanRunning = $false
   $actCtx = $script:activeActionCtx
@@ -878,11 +920,19 @@ function Complete-NativeActionPlan($execRes) {
       if ($execRes.AppliedUnverified) { $stTag.AppliedUnverified = $true }
       if ($execRes.LastRoiStatus) { $stTag.LastRoiStatus = [string]$execRes.LastRoiStatus }
       if ($execRes.Aborted) { $stTag.EarlyAborted = $true }
+      $stTag.EarlyExecutionMs += ([DateTime]::UtcNow - $actCtx.ExecuteUtc).TotalMilliseconds
+      $stTag.EarlyResult = $execRes
+      if (-not $execRes.Ok -or $execRes.Aborted -or $execRes.AppliedUnverified) { $stTag.EarlyFailed = $true }
     }
     return
   }
 
   if ($kind -eq 'instant') {
+    Send-VoiceReceipt $actCtx $execRes
+    if ($execRes.Aborted -or -not $execRes.Ok -or $script:agentAbortRequested -or -not $script:agentLiveOpen) {
+      if ($script:agentLiveOpen) { Start-LiveAgentListening "Stopped: $($execRes.Error)" }
+      return
+    }
     $sum = [string]$actCtx.Sum
     if ($sum) { $script:agentHistory.Add("B1: $sum") }
     if ($execRes.AppliedUnverified) { $script:lastAppliedUnverified = $true }
@@ -897,6 +947,7 @@ function Complete-NativeActionPlan($execRes) {
   }
 
   if ($kind -eq 'step') {
+    Send-VoiceReceipt $actCtx $execRes
     Complete-AgentStepFinal -Ctx $actCtx -ExecOk ([bool]$execRes.Ok) -AppliedUnv ([bool]$execRes.AppliedUnverified) -LastRoi ([string]$execRes.LastRoiStatus) -Aborted ([bool]$execRes.Aborted) -ErrStr ([string]$execRes.Error) -RemSumStr ([string]$actCtx.RemSum)
   }
 }
@@ -1201,6 +1252,7 @@ function Drain-StreamingAgentJobLines($Job) {
       $expEpoch = [SkydiveExecutionState]::CurrentEpoch
       $script:activeActionCtx = @{
         Kind    = 'early'
+        ExecuteUtc = [DateTime]::UtcNow
         StepTag = $tag
       }
       $script:inputEngine.ExecuteActionPlanAsync($nativeItems, $expEpoch, $script:visionEngine, [Action[SkydiveActionExecResult]]{
@@ -1224,6 +1276,10 @@ function Complete-PendingHttpJob($Job) {
   }
 
   if ($kind -eq 'transcribe_agent' -or $kind -eq 'transcribe_agent_spec') {
+    if ($null -ne $tag.Epoch -and $tag.Epoch -ne [SkydiveExecutionState]::CurrentEpoch) {
+      if ($script:agentLiveOpen) { Start-LiveAgentListening '' }
+      return
+    }
     if ($script:agentAbortRequested -or -not $script:agentLiveOpen) {
       if ($script:agentLiveOpen) { Start-LiveAgentListening '' }
       return
@@ -1290,8 +1346,8 @@ function Complete-PendingHttpJob($Job) {
 
         if ($ipActs.Count -gt 0) {
           $sumIp = ''; $wIp = 0; $oIp = $false; $tIp = $false
-          $preSnap = if ($tag -and $tag.FramePack) { $tag.FramePack.Latest } else { $null }
-          $focus = if ($preSnap -and $preSnap.Focus) { $preSnap.Focus } else { [SkydiveVisionEngine]::GetForegroundWindowMeta() }
+          $preSnap = if ($tag -and $tag.FramePack) { $tag.FramePack.Latest } elseif ($ip.done -eq $false) { (Get-RollingAgentFrames -IncludeUiaAndCrop).Latest } else { $null }
+          $focus = if ($preSnap -and $preSnap.Focus) { $preSnap.Focus } elseif ($tag.Focus) { $tag.Focus } else { [SkydiveVisionEngine]::GetForegroundWindowMeta() }
           $nativeIp = Convert-ActionsToNativeItems $ipActs $null $focus ([ref]$sumIp) ([ref]$wIp) ([ref]$oIp) ([ref]$tIp)
 
           $script:actionPlanRunning = $true
@@ -1299,6 +1355,10 @@ function Complete-PendingHttpJob($Job) {
           $expEpoch = [SkydiveExecutionState]::CurrentEpoch
           $script:activeActionCtx = @{
             Kind     = 'instant'
+            ReceiptId = $res.receiptId
+            Epoch = $expEpoch
+            ExecuteUtc = [DateTime]::UtcNow
+            FinalUtc = $tag.FinalUtc
             Goal     = $txt
             Reply    = $ipReply
             Sum      = $sumIp
@@ -1326,7 +1386,7 @@ function Complete-PendingHttpJob($Job) {
       $script:currentAutopilotStep = 1
       $fromSpec = ($kind -eq 'transcribe_agent_spec')
       $audSec = if ($tag -and $tag.AudioSec) { [double]$tag.AudioSec } elseif ($res.audioSec) { [double]$res.audioSec } else { 0.0 }
-      Invoke-LiveAgentStep -Goal $txt -Step 1 -InitialFramePack $tag.FramePack -FromSpeculative:$fromSpec -AudioSec $audSec
+      Invoke-LiveAgentStep -Goal $txt -Step 1 -InitialFramePack $tag.FramePack -FromSpeculative:$fromSpec -AudioSec $audSec -SttMs $res.timings.sttMs -FinalUtc $tag.FinalUtc
     } catch {
       Start-LiveAgentListening 'Could not parse STT response - listening...'
     }
@@ -1335,6 +1395,11 @@ function Complete-PendingHttpJob($Job) {
 
   if ($kind -eq 'agent_step') {
     Drain-StreamingAgentJobLines $Job
+    # Let the callback finish an early batch before processing the final plan.
+    if ($script:actionPlanRunning -and $script:activeActionCtx.Kind -eq 'early') {
+      $script:pendingHttpJob = $Job
+      return
+    }
     if ($script:agentAbortRequested -or -not $script:agentLiveOpen) {
       if ($script:agentLiveOpen) { Start-LiveAgentListening 'Stopped - ready for next command.' }
       return
@@ -1449,6 +1514,12 @@ function Complete-PendingHttpJob($Job) {
           $expEpoch = [SkydiveExecutionState]::CurrentEpoch
           $script:activeActionCtx = @{
             Kind            = 'step'
+            Epoch           = $tag.Epoch
+            ReceiptId       = $plan.receiptId
+            ExecuteUtc      = [DateTime]::UtcNow
+            FinalUtc        = $tag.FinalUtc
+            EarlyExecutionMs = $tag.EarlyExecutionMs
+            EarlyFailed     = $tag.EarlyFailed
             CurStep         = $curStep
             CurGoal         = $curGoal
             ReplyTxt        = $replyTxt
@@ -1470,6 +1541,10 @@ function Complete-PendingHttpJob($Job) {
         }
       }
 
+      if ($tag.EarlyResult -and $plan.receiptId) {
+        $tag.ReceiptId = $plan.receiptId
+        Send-VoiceReceipt $tag $tag.EarlyResult
+      }
       $stepFinCtx = @{
         CurStep         = $curStep
         CurGoal         = $curGoal
@@ -1635,6 +1710,8 @@ function Invoke-LiveAgentStep(
   [string]$VerificationNote = '',
   [switch]$FromSpeculative,
   [double]$AudioSec = 0.0,
+  $SttMs = $null,
+  $FinalUtc = $null,
   [switch]$AppliedUnverified
 ) {
   if ($script:agentAbortRequested -or -not $script:agentLiveOpen) {
@@ -1681,6 +1758,8 @@ function Invoke-LiveAgentStep(
     maxSteps          = $(if ($script:agentContinuous) { 240 } else { 6 })
     continuous        = [bool]$script:agentContinuous
     fromSpeculative   = [bool]$FromSpeculative
+    sttMs             = $SttMs
+    voiceReceipt      = $true
     audioSec          = $AudioSec
     epoch             = [int64]$epoch
     executionMode     = [string]$script:executionMode
@@ -1714,6 +1793,11 @@ function Invoke-LiveAgentStep(
     MarkCount           = $mkCount
     PreSnap             = $snap
     UiMarkMap           = $uiMarkMap
+    Epoch               = $epoch
+    FinalUtc            = $FinalUtc
+    EarlyExecutionMs    = 0.0
+    EarlyFailed         = $false
+    EarlyResult         = $null
     EarlyCount          = 0
     EarlySummaries      = (New-Object 'System.Collections.Generic.List[string]')
     PendingEarlyActions = (New-Object 'System.Collections.Generic.List[object]')
@@ -1851,7 +1935,7 @@ function Stop-VoiceCapture([bool]$Cancel = $false) {
   $hdrs = @(
     'X-Window-Context-B64', $winB64,
     'X-Active-Window-Class', ([string]$fg.WindowClass),
-    'X-Active-Window-Title', ([string]$fg.Title),
+    'X-Window-Title-B64', ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$fg.Title))),
     'X-Active-Hwnd', ([string]$fg.Hwnd.ToInt64()),
     'X-Epoch', ([string][SkydiveExecutionState]::CurrentEpoch)
   )

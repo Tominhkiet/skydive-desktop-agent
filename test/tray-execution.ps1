@@ -66,3 +66,12 @@ Test-TrayReply transcribe_agent '{"text":"close tab","instantPlan":{"ok":true,"a
 Test-TrayReply agent_step '{"type":"plan_done","ok":true,"actions":[{"kind":"key","arg":"ctrl+w"}]}'
 Test-TrayReply transcribe_agent '{"text":"close tab","instantPlan":{"ok":true,"actions":[{"kind":"key","arg":"ctrl+w"}],"presentationId":"demo","requiresConfirm":true}}' -ExpectCard
 Test-TrayReply agent_step '{"type":"confirm_required","presentationId":"demo","action":{"kind":"key","arg":"ctrl+w"}}' -ExpectCard
+
+# Check the exact set of Settings pages without opening a window.
+$pages = [SkydiveInputEngine].GetMethod('IsVoiceSettingsPage', [Reflection.BindingFlags]'Static,NonPublic')
+foreach ($page in 'ms-settings:', 'ms-settings:sound', 'ms-settings:bluetooth', 'ms-settings:network-wifi', 'ms-settings:display', 'ms-settings:privacy-microphone') {
+  if (-not $pages.Invoke($null, @($page))) { throw "Missing settings page $page" }
+}
+foreach ($page in 'ms-settings:other', 'ms-settings:sound?extra', 'ms-settings:display x', 'other:sound') {
+  if ($pages.Invoke($null, @($page))) { throw "Unexpected settings page $page" }
+}

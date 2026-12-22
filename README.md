@@ -63,6 +63,33 @@ For local visual grounding and fast 250ms System-1 verification without cloud ro
 - **Local Grounder (`127.0.0.1:8001`)**: `python sidecars/grounder_server.py` (set `LOCAL_GROUNDER_URL=http://127.0.0.1:8001`).
 - **Local Decider (`127.0.0.1:8000`)**: `python sidecars/decider_server.py` (set `LOCAL_DECIDER_URL=http://127.0.0.1:8000`; fails closed to `Review`/`Uncertain` on timeout).
 
+### 7. Lệnh tiếng Việt và PhoWhisper
+
+Để nhận giọng nói trên máy, chạy `npm run setup:phowhisper` trong thư mục dự án. Lần cài đầu cần mạng để tải mô hình. Có thể chỉ định `npm run setup:phowhisper -- --model large --device cuda` hoặc `--model small --device cpu`. Khởi động lại Skydive, chọn **PhoWhisper (trên máy)** và chờ **Sẵn sàng**. Dùng thử mic để xem bản ghi lời nói trước khi bật chế độ Agent.
+
+Trong bảng điều khiển, mở **Lệnh tiếng Việt**. Nhập mỗi dòng một cặp cách đọc và cách viết rồi lưu từ điển. Ví dụ dưới đây đặt biệt danh cho một ứng dụng và sửa một cụm từ tìm kiếm.
+
+```text
+kênh nhà = YouTube
+phở quýt pờ = PhoWhisper
+```
+
+Skydive lưu tối đa 128 dòng, mỗi vế tối đa 80 ký tự, tại `data/voice-dictionary.local.json`. Tên ứng dụng phải trỏ tới một đích có sẵn. Nếu máy thường nghe “tìm” thành “tim”, lưu riêng dòng `tim = tìm` để sửa từ đầu câu tìm kiếm. Từ điển có tác dụng trong lệnh Agent và phần thử câu. Nội dung đọc để dán và bản ghi thử mic được giữ nguyên.
+
+Dùng **Thử câu** với tối đa 5 dòng. Mỗi lần thử bắt đầu với ngữ cảnh trống, không gửi phím, không mở cửa sổ và không thay đổi phiên đang chạy. Thử ba câu này theo thứ tự.
+
+```text
+mở du túp
+tìm nhạc Huế
+đổi sang gu gồ
+```
+
+Kết quả lần lượt mở YouTube, tìm “nhạc Huế” trên YouTube rồi tìm lại đúng cụm đó trên Google. Trong phiên thật, Skydive nhớ đích và từ khóa tối đa 2 phút kể từ lần mở hoặc tìm thành công gần nhất. Nói “dừng lại” hoặc xóa ngữ cảnh để quên chủ đề. “Mở kết quả thứ hai” cần AI đối chiếu màn hình hiện tại.
+
+Các lệnh như “chuyển sang tab thứ ba”, “sao chép link trang này”, “cuộn xuống một chút” và “mở cài đặt âm thanh” được xử lý trên máy khi phù hợp với cửa sổ và quyền thực thi. Mở trang web vẫn cần mạng. Những tác vụ cần AI tiếp tục dùng nhà cung cấp đã cấu hình.
+
+Bảng thời gian giữ tối đa 30 lượt đo trong bộ nhớ. Các số đo tính bằng mili giây cho nhận giọng nói, phân loại lệnh, lập kế hoạch khi cần và thao tác do khay hệ thống báo về. Thời gian từ cuối câu đến khi thao tác xong có thể chồng lấp với nhận giọng nói sớm. Chỉ các giai đoạn có dữ liệu mới hiện số đo.
+
 ## Requirements
 
 - Windows 10 (build 2004+) or Windows 11

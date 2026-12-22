@@ -3101,6 +3101,21 @@ public sealed class SkydiveInputEngine : IDisposable {
   }
 
   // ---- Safe 3-Tier App/URL Launcher + DWMWA_CLOAKED Filter + Strict Focus Verification ----
+  // Only these fixed Settings pages are available to voice actions.
+  internal static bool IsVoiceSettingsPage(string target) {
+    switch (target) {
+      case "ms-settings:":
+      case "ms-settings:sound":
+      case "ms-settings:bluetooth":
+      case "ms-settings:network-wifi":
+      case "ms-settings:display":
+      case "ms-settings:privacy-microphone":
+        return true;
+      default:
+        return false;
+    }
+  }
+
   public bool ResolveAndLaunchApp(string target) {
     return ResolveAndLaunchApp(target, false);
   }
@@ -3117,6 +3132,18 @@ public sealed class SkydiveInputEngine : IDisposable {
 
     // Reject UNC paths unless explicitly allowed
     if (!allowUnc && (t.StartsWith("\\\\") || t.StartsWith("//"))) {
+      return false;
+    }
+
+    if (IsVoiceSettingsPage(t)) {
+      try {
+        using (Process settings = Process.Start(new ProcessStartInfo { FileName = t, UseShellExecute = true })) { }
+      } catch { return false; }
+      for (int attempt = 0; attempt < 12; attempt++) {
+        Thread.Sleep(100);
+        IntPtr window = FindMatchingVisibleWindow("SystemSettings", null);
+        if (window != IntPtr.Zero && FocusAndVerifyWindow(window)) return true;
+      }
       return false;
     }
 

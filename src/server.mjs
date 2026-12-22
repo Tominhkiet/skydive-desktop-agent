@@ -11,7 +11,6 @@ import {
   MAX_BLOCK_STEPS,
   MAX_CONTINUOUS_BLOCK_STEPS,
   VALID_ACTION_KINDS as SAFETY_VALID_ACTION_KINDS,
-  isBrowserWindow,
   evaluateActionSafety,
   validateActionBatch,
   RepeatGuard,
@@ -19,6 +18,9 @@ import {
   VerifyBudget,
   createAppliedUnverifiedReceipt,
 } from './safety-gate.mjs';
+import { makeAction, filterTranscript, isStopAutopilotCommand, detectContinuousAgentIntent } from './voice-commands.mjs';
+import { createVoiceRuntime, handleVoiceTools } from './voice-runtime.mjs';
+export { isStopAutopilotCommand, detectContinuousAgentIntent, tryInstantFastPath, normalizeTranscriptText } from './voice-commands.mjs';
 import {
   pruneTurnImages,
   SessionMemory,
@@ -55,6 +57,7 @@ const PID_PATH = join(DATA_DIR, 'server.pid');
 const TOKEN_PATH = join(DATA_DIR, 'control.token');
 
 mkdirSync(DATA_DIR, { recursive: true });
+const voiceRuntime = createVoiceRuntime(DATA_DIR);
 
 function loadDotEnv(envFile) {
   if (!existsSync(envFile)) return;
@@ -468,6 +471,7 @@ function combineAbortSignals(signals) {
 }
 
 function interruptSession(reason = 'user_interrupt', { terminate = false } = {}) {
+  voiceRuntime.clear();
   runtimeStats.executionEpoch += 1;
   runtimeStats.paused = !terminate;
   const hadConfirm = Boolean(runtimeStats.pendingConfirm);
@@ -563,40 +567,12 @@ export function buildDynamicSttPrompt(lang = 'vi', windowContext = '') {
     : `${base} Active windows and tabs currently on screen: ${windowContext}.`;
 }
 
-export function normalizeTranscriptText(rawText, lang = 'vi') {
-  let text = String(rawText || '').trim();
-  if (!text) return '';
-  const lower = text.toLowerCase();
-  if (
-    lower.includes('ra lệnh điều khiển máy tính windows bằng tiếng việt') ||
-    lower.includes('các cửa sổ và tiêu đề đang hiển thị trên màn hình') ||
-    /^(?:hãy\s+subscribe|đăng\s+ký\s+kênh|cảm\s+ơn\s+các\s+bạn\s+đã\s+(?:xem|theo\s+dõi)|hẹn\s+gặp\s+lại\s+các\s+bạn|ghiền\s+mì\s+gõ|subtitles\s+by|amara\.org)/iu.test(text)
-  ) {
-    return '';
-  }
-  if (lang.toLowerCase().startsWith('vi')) {
-    text = text
-      .replace(/^(?:hello|hi|hey)\s*,\s*/iu, '')
-      .replace(/\b(mở|vào|lên|vô|bật)\s*,\s+/giu, '$1 ')
-      .replace(/(?:^|\s)(?:mọi\s+người\s+mang|mở\s+người\s+mang)(?=\s+(?:cho\s+tao|cháu\s+tao|giúp\s+tao|nha|nhé|đi))/giu, ' mở Gmail')
-      .replace(/(?:^|\s)(mở|vào|lên|vô|bật)\s+(?:cửa\s+mấy|cờ\s*mêu|gờ\s*mêu|gi\s*mêu|gờ\s*mail|gi\s*mail|g[\s\-]+mail|game\s+(?:cho\s+)?taylor|game\s+mail|mail)(?=\s|$|[\.,!\?])/giu, ' $1 Gmail')
-      .replace(/(?:^|\s)(mở|vào|lên|vô|bật)\s+(?:du\s*túp|diu\s*túp|iu\s*túp|y\s*túp|dư\s*túp)(?=\s|$|[\.,!\?])/giu, ' $1 YouTube')
-      .replace(/(?:^|\s)(mở|vào|lên|vô|bật)\s+(?:phây\s*búc|fây\s*búc|phây\s*bút)(?=\s|$|[\.,!\?])/giu, ' $1 Facebook')
-      .replace(/(?:^|\s)(mở|vào|lên|vô|bật)\s+(?:gít\s*hấp|gít\s*húp|git\s*hấp)(?=\s|$|[\.,!\?])/giu, ' $1 GitHub')
-      .replace(/(?:^|\s)(mở|vào|lên|vô|bật)\s+(?:sốp\s*pi|shóp\s*pi|xốp\s*pi)(?=\s|$|[\.,!\?])/giu, ' $1 Shopee')
-      .replace(/\b(?:theo\s+bao|cháu\s+tao)\s+(nha|nhé|đi)\b/giu, 'cho tao $1')
-      .replace(/\s{2,}/g, ' ')
-      .trim();
-  }
-  return text;
-}
-
 const CODEX_CHATGPT_ORIGIN = (process.env.SKYDIVE_CODEX_ORIGIN || 'https://chatgpt.com').replace(/\/+$/, '');
 
 async function transcribeAudioBuffer(rawBuf, blobType, fileExt, windowContext = '', externalSignal = null) {
   if (settings.sttEngine === 'phowhisper') {
     // Local recognition never requires planner credentials or retries through a provider.
-    return normalizeTranscriptText(await phoWhisper.transcribe(rawBuf, externalSignal), 'vi');
+    return String(await phoWhisper.transcribe(rawBuf, externalSignal) || '').trim();
   }
   const prov = resolveActiveProvider();
   if (!prov.ready) {
@@ -631,7 +607,7 @@ async function transcribeAudioBuffer(rawBuf, blobType, fileExt, windowContext = 
       const raw = await resp.text();
       if (resp.status === 200) {
         const j = JSON.parse(raw || '{}');
-        return normalizeTranscriptText(j.text, lang);
+        return String(j.text || '').trim();
       }
       lastErr = sanitizeErrorString(`STT HTTP ${resp.status}: ${raw.slice(0, 200)}`);
       if (resp.status !== 400 && resp.status !== 404) break;
@@ -661,7 +637,7 @@ async function transcribeAudioBuffer(rawBuf, blobType, fileExt, windowContext = 
     throw new Error(sanitizeErrorString(`Codex CLI Transcribe HTTP ${resp.status}: ${raw.slice(0, 200)}`));
   }
   const j = JSON.parse(raw || '{}');
-  return normalizeTranscriptText(j.text, lang);
+  return String(j.text || '').trim();
 }
 
 // Actions-first strict JSON Schema so streaming SSE yields executable actions[0] before reply finishes generating.
@@ -1151,321 +1127,6 @@ function recordSessionTurn(userText, replyStr, actList) {
     });
     if (runtimeStats.sessionTurns.length > 8) runtimeStats.sessionTurns.shift();
   }
-}
-
-const DIRECT_TARGETS = {
-  youtube: ['https://www.youtube.com/', 'YouTube'],
-  gmail: ['https://mail.google.com/', 'Gmail'],
-  email: ['https://mail.google.com/', 'Gmail'],
-  mail: ['https://mail.google.com/', 'Gmail'],
-  google: ['https://www.google.com/', 'Google'],
-  facebook: ['https://www.facebook.com/', 'Facebook'],
-  zalo: ['https://chat.zalo.me/', 'Zalo'],
-  messenger: ['https://www.messenger.com/', 'Messenger'],
-  github: ['https://github.com/', 'GitHub'],
-  chatgpt: ['https://chatgpt.com/', 'ChatGPT'],
-  tiktok: ['https://www.tiktok.com/', 'TikTok'],
-  discord: ['https://discord.com/app', 'Discord'],
-  netflix: ['https://www.netflix.com/', 'Netflix'],
-  spotify: ['https://open.spotify.com/', 'Spotify'],
-  shopee: ['https://shopee.vn/', 'Shopee'],
-  drive: ['https://drive.google.com/', 'Google Drive'],
-  'google drive': ['https://drive.google.com/', 'Google Drive'],
-  maps: ['https://www.google.com/maps', 'Google Maps'],
-  'google maps': ['https://www.google.com/maps', 'Google Maps'],
-  'bản đồ': ['https://www.google.com/maps', 'Google Maps'],
-  translate: ['https://translate.google.com/', 'Google Dịch'],
-  'google dịch': ['https://translate.google.com/', 'Google Dịch'],
-  notepad: ['notepad.exe', 'Notepad'],
-  calculator: ['calc.exe', 'Calculator'],
-  'máy tính': ['calc.exe', 'Calculator'],
-  explorer: ['explorer.exe', 'File Explorer'],
-  'file explorer': ['explorer.exe', 'File Explorer'],
-  'this pc': ['explorer.exe', 'File Explorer'],
-  vscode: ['code', 'VS Code'],
-  'vs code': ['code', 'VS Code'],
-  'visual studio code': ['code', 'VS Code'],
-  cmd: ['cmd.exe', 'Command Prompt'],
-  'command prompt': ['cmd.exe', 'Command Prompt'],
-  powershell: ['powershell.exe', 'PowerShell'],
-  terminal: ['wt.exe', 'Windows Terminal'],
-  'task manager': ['taskmgr.exe', 'Task Manager'],
-  'quản lý tác vụ': ['taskmgr.exe', 'Task Manager'],
-  settings: ['ms-settings:', 'Windows Settings'],
-  'cài đặt': ['ms-settings:', 'Windows Settings'],
-  paint: ['mspaint.exe', 'Paint'],
-};
-
-const SEARCH_URL_BUILDERS = {
-  youtube: [q => `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`, 'YouTube'],
-  google: [q => `https://www.google.com/search?q=${encodeURIComponent(q)}`, 'Google'],
-  github: [q => `https://github.com/search?q=${encodeURIComponent(q)}`, 'GitHub'],
-  facebook: [q => `https://www.facebook.com/search/top/?q=${encodeURIComponent(q)}`, 'Facebook'],
-  tiktok: [q => `https://www.tiktok.com/search?q=${encodeURIComponent(q)}`, 'TikTok'],
-  shopee: [q => `https://shopee.vn/search?keyword=${encodeURIComponent(q)}`, 'Shopee'],
-  maps: [q => `https://www.google.com/maps/search/${encodeURIComponent(q)}`, 'Google Maps'],
-  'google maps': [q => `https://www.google.com/maps/search/${encodeURIComponent(q)}`, 'Google Maps'],
-};
-
-function makeAction(kind, { x = 0, y = 0, toX = 0, toY = 0, arg = '', num = 0, query = '' } = {}) {
-  return { kind, x, y, toX, toY, arg, num, query };
-}
-
-export function isStopAutopilotCommand(rawText) {
-  const t = String(rawText || '').trim();
-  if (!t || /\bnhạc\b/iu.test(t)) return false;
-  return /^(?:(?:alo|ê|ok|oke|rồi|thôi)\s*,?\s*)*(?:dừng(?:\s+lại)?|ngừng(?:\s+lại|\s+chơi|\s+thao\s+tác)?|thôi(?:\s+đi|\s+nha|\s+nhé|\s+khỏi|\s+nghỉ|\s+dừng|\s+đừng\s+(?:chơi|làm|bấm)\s+nữa)?|nghỉ(?:\s+đi|\s+nha|\s+tay|\s+chơi)?|đừng\s+(?:chơi|bấm|làm)\s+nữa|tắt\s+auto(?:pilot)?|tắt\s+chế\s+độ\s+liên\s+tục|đủ\s+rồi|stop(?:\s+playing|\s+now|\s+autopilot)?|pause|cancel|abort)(?:\s+(?:đi|nha|nhé|cho\s+tao|liền|ngay))?[\s.,!?]*$/iu.test(t);
-}
-
-export function detectContinuousAgentIntent(rawText) {
-  const t = String(rawText || '').trim();
-  if (!t || isStopAutopilotCommand(t)) return false;
-  return /\b(?:chơi\s+(?:game|tiếp|liên\s+tục|đi|luôn|hết\s+trận|cho\s+tao|giúp\s+tao|tft|đấu\s+trường)|tự\s+(?:chơi|đánh|thao\s+tác|chạy|hoạt\s+động)|đánh\s+(?:tiếp|hết\s+trận|trận\s+này)|leo\s+rank|top\s*[1234]|đừng\s+afk|\bafk\b|liên\s+tục|treo\s+máy|canh\s+(?:màn\s+hình|trận|game|cho\s+tới)|theo\s+dõi\s+liên\s+tục|(?:làm|chạy|chơi|bấm|canh)\s+cho\s+(?:tới|đến)\s+khi|đừng\s+(?:dừng|nghỉ|ngừng)|autopilot|auto[\s-]*play|keep\s+(?:playing|going|running)|play\s+(?:the\s+game|continuously))\b/iu.test(t);
-}
-
-export function tryInstantFastPath(goal, { activeWindowClass = '', activeWindowTitle = '' } = {}) {
-  if (isStopAutopilotCommand(goal)) {
-    return {
-      done: true,
-      finishOnSuccess: true,
-      stopAutopilot: true,
-      continuous: false,
-      reply: 'Đã dừng chế độ tự hành liên tục theo lệnh của bạn.',
-      subgoals: [],
-      actions: [],
-    };
-  }
-  if (detectContinuousAgentIntent(goal)) return null;
-  const cleanGoal = String(goal || '')
-    .replace(/^[\s,\.\!\?\-]+|[\s,\.\!\?\-]+$/g, '')
-    .replace(/^(?:alo|ê|ơi|này|ok|oke|rồi\s+ok|rồi\s+oke|rồi|hãy|làm\s+ơn|ý\s+là|mày(?:\s+ơi)?|giúp\s+tao|cho\s+tao|please)\s*,?\s*/iu, '')
-    .replace(/\b(mở|lên|vào|vô|bật|open)\s*,\s*/giu, '$1 ')
-    .replace(/\s+(?:cho\s+tao|giúp\s+tao|giùm\s+tao|dùm\s+tao|cho\s+mình|nha|nhé|đi|với|coi|liền|ngay|now|please)$/iu, '')
-    .trim();
-
-  if (!cleanGoal) return null;
-  if (/(?:chưa|sao\s+không|đâu\s+rồi|nãy\s+giờ|là\s+gì|như\s+thế\s+nào)\s*$/iu.test(cleanGoal)) return null;
-
-  // 1. Multi-platform search
-  const mSearchFirst = cleanGoal.match(
-    /^(?:mày\s+)?(?:mở|lên|vào|vô|bật|open)\s+(youtube|google\s+maps|google|github|facebook|tiktok|shopee|maps)(?:\s+rồi|\s+xong)?\s+(?:tìm(?:\s+kiếm)?|search|kiếm|tra|nghe|xem|for)\s+(.+)$/iu
-  );
-  const mSearchOn = !mSearchFirst && cleanGoal.match(
-    /^(?:tìm(?:\s+kiếm)?|search|kiếm|tra)\s+(.+?)\s+(?:trên|ở|trong|on|in)\s+(youtube|google\s+maps|google|github|facebook|tiktok|shopee|maps)$/iu
-  );
-
-  if (mSearchFirst || mSearchOn) {
-    const rawPlatform = (mSearchFirst ? mSearchFirst[1] : mSearchOn[2]).toLowerCase().replace(/\s+/g, ' ');
-    let rawQuery = (mSearchFirst ? mSearchFirst[2] : mSearchOn[1]).trim();
-    const builderEntry = SEARCH_URL_BUILDERS[rawPlatform];
-    if (builderEntry && rawQuery.length >= 1) {
-      let followUpTask = '';
-      const followMatch = rawQuery.match(/^(.+?)\s+(?:rồi|sau\s+đó|xong(?:\s+rồi)?|tiếp\s+theo|then)\s+((?:bấm|click|nhấn|chọn|mở|phát| bật|xem|đọc)\b.+)$/iu);
-      if (followMatch && followMatch[1].trim().length >= 1) {
-        rawQuery = followMatch[1].trim();
-        followUpTask = followMatch[2].trim();
-      }
-      rawQuery = rawQuery.replace(/\s+(?:cho\s+tao|giúp\s+tao|nha|nhé|đi)$/iu, '').trim();
-      if (rawQuery.length >= 1) {
-        const targetUrl = builderEntry[0](rawQuery);
-        const label = builderEntry[1];
-        if (followUpTask) {
-          return {
-            done: false,
-            finishOnSuccess: false,
-            reply: `Đang mở ${label} tìm "${rawQuery}", sau đó sẽ tiếp tục: ${followUpTask}.`,
-            subgoals: [
-              { title: `Mở ${label} tìm "${rawQuery}"`, done: true },
-              { title: followUpTask, done: false },
-            ],
-            actions: [makeAction('open', { arg: targetUrl })],
-          };
-        }
-        return {
-          done: true,
-          finishOnSuccess: true,
-          reply: `Đã mở ${label} tìm "${rawQuery}".`,
-          subgoals: [{ title: `Mở ${label} tìm "${rawQuery}"`, done: true }],
-          actions: [makeAction('open', { arg: targetUrl })],
-        };
-      }
-    }
-  }
-
-  if (/(?:^|\s)(?:sau\s+đó|xong\s+rồi|tiếp\s+theo|\brồi\b|then)(?:\s|$)/iu.test(cleanGoal)) {
-    const mCompoundOpen = cleanGoal.match(
-      /^(?:mở|lên|vào|vô|bật|open)\s+(youtube|gmail|email|mail|google\s+drive|google\s+maps|google\s+dịch|google|facebook|zalo|messenger|github|chatgpt|tiktok|discord|netflix|spotify|shopee|notepad|calculator|máy\s+tính|file\s+explorer|explorer|vs\s*code|vscode|terminal|task\s+manager|settings|cài\s+đặt)\s+(?:rồi|sau\s+đó|xong(?:\s+rồi)?|tiếp\s+theo|then)\s+(.+)$/iu
-    );
-    if (mCompoundOpen) {
-      const k = mCompoundOpen[1].toLowerCase().replace(/\s+/g, ' ');
-      const hit = DIRECT_TARGETS[k === 'vscode' ? 'vscode' : k];
-      const remTask = mCompoundOpen[2].trim();
-      if (hit && remTask.length >= 2) {
-        return {
-          done: false,
-          finishOnSuccess: false,
-          reply: `Đang mở ${hit[1]}, chờ giao diện tải xong sẽ thực hiện: ${remTask}.`,
-          subgoals: [
-            { title: `Mở ${hit[1]}`, done: true },
-            { title: remTask, done: false },
-          ],
-          actions: [makeAction('open', { arg: hit[0] })],
-        };
-      }
-    }
-    return null;
-  }
-
-  // 2. Direct single-step Web / Desktop App open
-  const targetKeysPattern = Object.keys(DIRECT_TARGETS)
-    .sort((a, b) => b.length - a.length)
-    .map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'))
-    .join('|');
-  const reDirect = new RegExp(
-    `^(?:(?:ý\\s+là\\s+)?(?:mày\\s+)?(?:mở|lên|vào|vô|bật|khởi\\s+động|chạy|open|launch)(?:\\s+lại)?(?:\\s+trang|\\s+web|\\s+ứng\\s+dụng|\\s+app|\\s+phần\\s+mềm)?\\s+)?(${targetKeysPattern})(?:\\s+lên)?$`,
-    'iu'
-  );
-  const mDirect = cleanGoal.match(reDirect);
-  if (mDirect) {
-    const key = mDirect[1].toLowerCase().replace(/\s+/g, ' ');
-    const hit = DIRECT_TARGETS[key];
-    if (hit) {
-      return {
-        done: true,
-        finishOnSuccess: true,
-        reply: `Đã mở ${hit[1]} lên trước màn hình cho bạn.`,
-        subgoals: [{ title: `Mở ${hit[1]}`, done: true }],
-        actions: [makeAction('open', { arg: hit[0] })],
-      };
-    }
-  }
-
-  // 3. Browser Tabs & Navigation (Electron-guarded via isBrowserWindow)
-  const lower = cleanGoal.toLowerCase();
-  const hasWindowInfo = Boolean(String(activeWindowClass || '').trim() || String(activeWindowTitle || '').trim());
-  const browserAllowed = !hasWindowInfo || isBrowserWindow(activeWindowClass, activeWindowTitle);
-
-  if (browserAllowed) {
-    if (/^(?:mở\s+tab\s+mới|tab\s+mới|new\s+tab)$/iu.test(lower)) {
-      return { done: true, finishOnSuccess: true, reply: 'Đã mở tab mới.', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+t' })] };
-    }
-    if (/^(?:đóng\s+tab(?:\s+này|\s+hiện\s+tại)?|tắt\s+tab(?:\s+này|\s+hiện\s+tại)?|close\s+tab)$/iu.test(lower)) {
-      return { done: true, finishOnSuccess: true, reply: 'Đã đóng tab hiện tại.', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+w' })] };
-    }
-    if (/^(?:mở\s+lại\s+tab(?:\s+vừa\s+đóng|\s+cũ)?|khôi\s+phục\s+tab|reopen\s+tab)$/iu.test(lower)) {
-      return { done: true, finishOnSuccess: true, reply: 'Đã khôi phục tab vừa đóng.', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+shift+t' })] };
-    }
-    if (/^(?:chuyển\s+(?:sang\s+)?tab\s+(?:tiếp(?:\s+theo)?|kế(?:\s+tiếp)?|sau)|tab\s+(?:tiếp(?:\s+theo)?|kế(?:\s+tiếp)?)|next\s+tab)$/iu.test(lower)) {
-      return { done: true, finishOnSuccess: true, reply: 'Đã chuyển sang tab kế tiếp.', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+tab' })] };
-    }
-    if (/^(?:chuyển\s+(?:về\s+|lại\s+)?tab\s+trước(?:\s+đó)?|tab\s+trước(?:\s+đó)?|previous\s+tab|prev\s+tab)$/iu.test(lower)) {
-      return { done: true, finishOnSuccess: true, reply: 'Đã quay về tab trước.', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+shift+tab' })] };
-    }
-    if (/^(?:tải\s+lại(?:\s+trang)?|làm\s+mới(?:\s+trang)?|refresh(?:\s+page)?|reload(?:\s+page)?|nhấn\s+f5|bấm\s+f5)$/iu.test(lower)) {
-      return { done: true, finishOnSuccess: true, reply: 'Đã tải lại trang.', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+r' })] };
-    }
-    if (/^(?:quay\s+lại\s+trang\s+trước|lùi\s+trang|go\s+back|navigate\s+back)$/iu.test(lower)) {
-      return { done: true, finishOnSuccess: true, reply: 'Đã quay lại trang trước.', subgoals: [], actions: [makeAction('key', { arg: 'alt+left' })] };
-    }
-    if (/^(?:tiến\s+tới\s+trang\s+sau|trang\s+tiếp|go\s+forward)$/iu.test(lower)) {
-      return { done: true, finishOnSuccess: true, reply: 'Đã tiến tới trang sau.', subgoals: [], actions: [makeAction('key', { arg: 'alt+right' })] };
-    }
-  }
-
-  if (/^(?:bật\s+toàn\s+màn\s+hình|toàn\s+màn\s+hình|thoát\s+toàn\s+màn\s+hình|fullscreen|full\s+screen)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã chuyển chế độ toàn màn hình.', subgoals: [], actions: [makeAction('key', { arg: 'f11' })] };
-  }
-
-  // Scrolling
-  if (/^(?:cuộn\s+xuống|kéo\s+xuống|lăn\s+xuống|scroll\s+down)(?:\s+(?:dưới|nữa|tiếp))?$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã cuộn xuống.', subgoals: [], actions: [makeAction('scroll', { x: 500, y: 500, num: -7 })] };
-  }
-  if (/^(?:cuộn\s+xuống\s+(?:nhiều|sâu|mạnh)|kéo\s+xuống\s+(?:nhiều|sâu|mạnh))$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã cuộn xuống sâu.', subgoals: [], actions: [makeAction('scroll', { x: 500, y: 500, num: -15 })] };
-  }
-  if (/^(?:cuộn\s+lên|kéo\s+lên|lăn\s+lên|scroll\s+up)(?:\s+(?:trên|nữa|tiếp))?$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã cuộn lên.', subgoals: [], actions: [makeAction('scroll', { x: 500, y: 500, num: 7 })] };
-  }
-  if (/^(?:cuộn\s+lên\s+(?:nhiều|mạnh)|kéo\s+lên\s+(?:nhiều|mạnh))$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã cuộn lên nhiều.', subgoals: [], actions: [makeAction('scroll', { x: 500, y: 500, num: 15 })] };
-  }
-  if (/^(?:lên\s+đầu\s+trang|cuộn\s+lên\s+đầu(?:\s+trang)?|về\s+đầu\s+trang|scroll\s+to\s+top)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã lên đầu trang.', subgoals: [], actions: [makeAction('key', { arg: 'home' })] };
-  }
-  if (/^(?:xuống\s+cuối\s+trang|cuộn\s+xuống\s+cuối(?:\s+trang)?|về\s+cuối\s+trang|scroll\s+to\s+bottom)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã xuống cuối trang.', subgoals: [], actions: [makeAction('key', { arg: 'end' })] };
-  }
-
-  // Window & Desktop management
-  if (/^(?:thu\s+nhỏ\s+cửa\s+sổ|ẩn\s+cửa\s+sổ\s+này|minimize(?:\s+window)?)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã thu nhỏ cửa sổ.', subgoals: [], actions: [makeAction('key', { arg: 'win+down' })] };
-  }
-  if (/^(?:phóng\s+to\s+cửa\s+sổ|cực\s+đại\s+cửa\s+sổ|maximize(?:\s+window)?)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã phóng to cửa sổ.', subgoals: [], actions: [makeAction('key', { arg: 'win+up' })] };
-  }
-  if (/^(?:ra\s+màn\s+hình\s+chính|về\s+màn\s+hình\s+chính|ẩn\s+hết\s+cửa\s+sổ|hiện\s+desktop|show\s+desktop)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã hiển thị màn hình Desktop.', subgoals: [], actions: [makeAction('key', { arg: 'win+d' })] };
-  }
-  if (/^(?:chuyển\s+cửa\s+sổ|đổi\s+cửa\s+sổ|switch\s+window)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã chuyển cửa sổ.', subgoals: [], actions: [makeAction('key', { arg: 'alt+tab' })] };
-  }
-  if (/^(?:chụp\s+màn\s+hình|chụp\s+ảnh\s+màn\s+hình|take\s+screenshot|screenshot)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã mở công cụ chụp màn hình Windows.', subgoals: [], actions: [makeAction('key', { arg: 'win+shift+s' })] };
-  }
-
-  // Media & Volume
-  if (/^(?:tăng\s+âm\s+lượng|to\s+tiếng\s+lên|tăng\s+tiếng|volume\s+up)$/iu.test(lower)) {
-    return {
-      done: true,
-      finishOnSuccess: true,
-      reply: 'Đã tăng âm lượng.',
-      subgoals: [],
-      actions: [makeAction('key', { arg: 'volume_up' }), makeAction('key', { arg: 'volume_up' }), makeAction('key', { arg: 'volume_up' })],
-    };
-  }
-  if (/^(?:giảm\s+âm\s+lượng|nhỏ\s+tiếng\s+xuống|giảm\s+tiếng|volume\s+down)$/iu.test(lower)) {
-    return {
-      done: true,
-      finishOnSuccess: true,
-      reply: 'Đã giảm âm lượng.',
-      subgoals: [],
-      actions: [makeAction('key', { arg: 'volume_down' }), makeAction('key', { arg: 'volume_down' }), makeAction('key', { arg: 'volume_down' })],
-    };
-  }
-  if (/^(?:tắt\s+tiếng|bật\s+tiếng|ắt\s+âm|mute|unmute)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã chuyển trạng thái tắt/bật tiếng.', subgoals: [], actions: [makeAction('key', { arg: 'volume_mute' })] };
-  }
-  if (/^(?:tạm\s+dừng\s+nhạc|tiếp\s+tục\s+phát(?:\s+nhạc)?|dừng\s+nhạc|phát\s+nhạc|play\s+pause)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã bấm Play/Pause đa phương tiện.', subgoals: [], actions: [makeAction('key', { arg: 'media_play_pause' })] };
-  }
-  if (/^(?:bài\s+tiếp\s+theo|qua\s+bài(?:\s+mới)?|next\s+track|next\s+song)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã chuyển sang bài tiếp theo.', subgoals: [], actions: [makeAction('key', { arg: 'media_next' })] };
-  }
-  if (/^(?:bài\s+trước(?:\s+đó)?|lùi\s+bài|previous\s+track|previous\s+song)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã quay lại bài trước.', subgoals: [], actions: [makeAction('key', { arg: 'media_prev' })] };
-  }
-
-  // Clipboard & Quick Keys
-  if (/^(?:sao\s+chép|copy(?:\s+nó)?)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã sao chép (Ctrl+C).', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+c' })] };
-  }
-  if (/^(?:dán(?:\s+ra|\s+vào)?|paste)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã dán (Ctrl+V).', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+v' })] };
-  }
-  if (/^(?:hoàn\s+tác|quay\s+lại\s+bước\s+trước|undo)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã hoàn tác (Ctrl+Z).', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+z' })] };
-  }
-  if (/^(?:chọn\s+tất\s+cả|bôi\s+đen\s+tất\s+cả|select\s+all)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã chọn tất cả (Ctrl+A).', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+a' })] };
-  }
-  if (/^(?:lưu\s+lại|lưu\s+file|save)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã lưu (Ctrl+S).', subgoals: [], actions: [makeAction('key', { arg: 'ctrl+s' })] };
-  }
-  if (/^(?:nhấn\s+enter|bấm\s+enter|gửi\s+đi)$/iu.test(lower)) {
-    return { done: true, finishOnSuccess: true, reply: 'Đã nhấn Enter.', subgoals: [], actions: [makeAction('key', { arg: 'enter' })] };
-  }
-
-  return null;
 }
 
 function normalizeRawAction(a, { isContinuous = false } = {}) {
@@ -2081,6 +1742,32 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (['/api/voice/tools', '/api/voice/dictionary', '/api/voice/preview-command', '/api/voice/receipt'].includes(pathOnly)) {
+    await handleVoiceTools({
+      req, res, path: pathOnly, runtime: voiceRuntime, sendJson,
+      readBody: r => readBodyBuffer(r, 96 * 1024), epoch: () => runtimeStats.executionEpoch,
+      onReceipt({ turn, audioSec, speculative, timings }) {
+        runtimeStats.fastPathHits = (runtimeStats.fastPathHits || 0) + 1;
+        recordSessionTurn(turn.text, turn.plan.reply, turn.plan.actions);
+        sessionMemory.recordEvent('completed', 'fastPath: ' + turn.text);
+        if (speculative) {
+          runtimeStats.speculativeHits = (runtimeStats.speculativeHits || 0) + 1;
+          const item = {
+            at: new Date().toISOString(), mode: 'agent', text: turn.text, reply: turn.plan.reply,
+            audioSec, durationMs: Math.round(timings.sttMs + timings.routeMs), timings,
+          };
+          runtimeStats.totalCount += 1;
+          runtimeStats.totalAudioSec = Math.round((runtimeStats.totalAudioSec + audioSec) * 10) / 10;
+          runtimeStats.lastItem = item;
+          runtimeStats.recentItems.unshift(item);
+          if (runtimeStats.recentItems.length > 12) runtimeStats.recentItems.length = 12;
+        }
+        broadcastStatus();
+      },
+    });
+    return;
+  }
+
   if (req.method === 'GET' && (pathOnly === '/status' || pathOnly === '/api/status')) {
     sendJson(res, 200, buildStatusPayload());
     return;
@@ -2273,6 +1960,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'POST' && pathOnly === '/api/session/clear') {
+    voiceRuntime.clear();
     runtimeStats.sessionTurns = [];
     runtimeStats.recentItems = [];
     runtimeStats.lastItem = null;
@@ -2514,18 +2202,26 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 409, { error: 'Đã đổi bộ nhận dạng. Hãy thu âm lại.' });
         return;
       }
-      const cleanText = await transcribeAudioBuffer(rawBuf, blobType, fileExt, windowContext, sttAbortCtrl.signal);
+      const sttStart = performance.now();
+      const rawText = await transcribeAudioBuffer(rawBuf, blobType, fileExt, windowContext, sttAbortCtrl.signal);
       sttAbortCtrl.signal.throwIfAborted();
       if (reqMode === 'preview') {
         // The microphone test must never stop a session, plan actions, or call Q&A.
-        sendJson(res, 200, { ok: true, mode: 'preview', text: cleanText, audioSec, durationMs: Date.now() - t0 });
+        sendJson(res, 200, { ok: true, mode: 'preview', text: rawText, audioSec, durationMs: Date.now() - t0 });
         return;
       }
+      const sttMs = Math.round((performance.now() - sttStart) * 100) / 100;
+      const turn = effMode === 'agent' ? voiceRuntime.analyze(filterTranscript(rawText), {
+        activeWindowClass, activeWindowTitle,
+      }) : null;
+      const cleanText = turn ? turn.text : rawText;
+      const deferReceipt = req.headers['x-voice-receipt'] === '1';
+      let trace = { timings: { sttMs, routeMs: turn?.routeMs ?? 0 } };
       let replyText = null;
       let instantPlan = null;
 
       // Instant stop on partial or final "dung" / "stop" / "cancel"
-      if (cleanText.length > 0 && isStopAutopilotCommand(cleanText)) {
+      if (turn?.plan?.stopAutopilot) {
         const stopRes = interruptSession(`voice_stop:${cleanText}`);
         instantPlan = {
           ok: true,
@@ -2542,7 +2238,9 @@ const server = http.createServer(async (req, res) => {
         };
         replyText = instantPlan.reply;
       } else if (effMode === 'agent' && cleanText.length > 0) {
-        const fastHit = tryInstantFastPath(cleanText, { activeWindowClass, activeWindowTitle });
+        // A spoken correction during continuous work goes to the running agent.
+        // The tray does not execute a separate instant plan for that utterance.
+        const fastHit = req.headers['x-voice-steer'] === '1' && !turn.plan?.stopAutopilot ? null : turn.plan;
         if (fastHit) {
           const batchSafety = validateActionBatch(fastHit.actions || [], {
             mode: settings.executionMode,
@@ -2603,12 +2301,17 @@ const server = http.createServer(async (req, res) => {
               subgoals: fastHit.subgoals || [],
               actions: fastHit.actions || [],
             };
-            if (!isSpeculative) {
+            trace = voiceRuntime.prepare(turn, {
+              sttMs, epoch: runtimeStats.executionEpoch, audioSec, speculative: isSpeculative, defer: deferReceipt,
+            });
+            if (!isSpeculative && !trace.receiptId) {
               runtimeStats.fastPathHits += 1;
-              replyText = fastHit.reply;
               recordSessionTurn(cleanText, fastHit.reply, fastHit.actions || []);
               sessionMemory.recordEvent('completed', `fastPath: ${cleanText}`);
             }
+            if (!isSpeculative) replyText = fastHit.reply;
+          } else {
+            instantPlan = { ok: true, done: true, fastPath: true, actions: [], reply: batchSafety.error || 'Chế độ này chỉ hướng dẫn.' };
           }
         }
       } else if (!isSpeculative && effMode === 'ask' && cleanText.length > 0) {
@@ -2636,6 +2339,7 @@ const server = http.createServer(async (req, res) => {
           text: cleanText,
           reply: replyText,
           mode: effMode,
+          timings: trace.timings,
           audioSec,
           durationMs,
         };
@@ -2653,6 +2357,7 @@ const server = http.createServer(async (req, res) => {
           epoch: runtimeStats.executionEpoch,
           speculative: isSpeculative,
           text: cleanText,
+          ...trace,
           reply: replyText,
           instantPlan,
           mode: effMode,
@@ -2711,7 +2416,11 @@ const server = http.createServer(async (req, res) => {
     }
     const stepEpoch = runtimeStats.executionEpoch;
 
-    const goal = String(payload.goal || '').trim();
+    const originalGoal = String(payload.goal || '').trim();
+    const turn = Number(payload.step || 1) === 1 && !payload.continuous
+      ? voiceRuntime.analyze(originalGoal, { activeWindowClass: payload.activeWindowClass, activeWindowTitle: payload.activeWindowTitle })
+      : { text: originalGoal, plan: null, routeMs: 0 };
+    const goal = turn.text;
     if (!goal) {
       sendJson(res, 400, { ok: false, error: 'Missing goal' });
       return;
@@ -2811,7 +2520,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      const fastHit = tryInstantFastPath(goal, { activeWindowClass, activeWindowTitle: activeWinTitle });
+      const fastHit = turn.plan;
       if (fastHit) {
         const fastSafety = validateActionBatch(fastHit.actions || [], {
           mode: settings.executionMode,
@@ -2864,8 +2573,20 @@ const server = http.createServer(async (req, res) => {
           }
           return;
         }
+        if (!fastSafety.ok || !fastSafety.allowed) {
+          const blocked = { ok: true, step, epoch: stepEpoch, done: true, fastPath: true, actions: [], subgoals: [],
+            reply: fastSafety.error || 'Chế độ này chỉ hướng dẫn.' };
+          if (wantNdjsonStream) {
+            res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ type: 'plan_done', ...blocked }) + '\n');
+          } else sendJson(res, 200, blocked);
+          return;
+        }
         if (fastSafety.ok && fastSafety.allowed) {
           const fastDur = Math.max(1, Date.now() - t0);
+          const fastTrace = voiceRuntime.prepare(turn, {
+            epoch: stepEpoch, sttMs: payload.sttMs, viaStep: true, defer: payload.voiceReceipt === true,
+          });
           runtimeStats.fastPathHits += 1;
           recordSessionTurn(goal, fastHit.reply, fastHit.actions);
           sessionMemory.recordEvent('completed', `fastPath: ${goal}`);
@@ -2902,6 +2623,7 @@ const server = http.createServer(async (req, res) => {
             subgoals: fastHit.subgoals || [],
             actions: fastHit.actions,
             earlyCount: 0,
+            ...fastTrace,
             durationMs: fastDur,
           };
           if (wantNdjsonStream) {
@@ -3109,7 +2831,7 @@ const server = http.createServer(async (req, res) => {
       : `Bước: ${step}/${maxSteps} | Mode: ${settings.executionMode} | Màn hình #${monIdx + 1} (${sw}x${sh})${activeWinTitle ? ` | Cửa sổ Foreground: "${activeWinTitle}"` : ''} | Chuột (0..1000): (${normCurX}, ${normCurY})\n`;
 
     const baseUserPromptText =
-      priorTurnsBlock +
+      priorTurnsBlock + voiceRuntime.hint(goal) +
       `Yêu cầu hiện tại của người dùng: "${goal}"\n` +
       stepHeaderLine +
       `Lịch sử thao tác gần nhất: ${hist.length ? hist.join(' -> ') : '(nhịp đầu tiên)'}\n` +
@@ -3241,6 +2963,7 @@ const server = http.createServer(async (req, res) => {
       let validationFeedback = '';
       const maxAttempts = 3; // 1 initial + up to 2 self-correction retries
 
+      const plannerStart = performance.now();
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         if (runtimeStats.executionEpoch !== stepEpoch || llmAbortCtrl.signal.aborted) {
           throw new Error('Execution epoch interrupted');
@@ -3492,6 +3215,10 @@ const server = http.createServer(async (req, res) => {
       const finishOnSuccess = Boolean(plan.finish_on_success) || (done && !isContinuous && finalActions.length > 0);
       const durationMs = Math.max(1, Date.now() - t0);
 
+      const plannerTrace = voiceRuntime.planTrace(turn, {
+        step, sttMs: payload.sttMs, planMs: performance.now() - plannerStart,
+        epoch: stepEpoch, defer: payload.voiceReceipt === true && finalActions.length > 0,
+      });
       recordSessionTurn(goal, reply, finalActions);
       sessionMemory.recordEvent(done ? 'completed' : 'action', `${goal} -> ${reply || finalActions.map(a => a.kind).join(',')}`);
       ledgerWriter.recordMetric({
@@ -3535,6 +3262,7 @@ const server = http.createServer(async (req, res) => {
         subgoals: outSubgoals,
         actions: finalActions,
         earlyCount: earlyDispatched.length,
+        ...plannerTrace,
         durationMs,
       };
 
