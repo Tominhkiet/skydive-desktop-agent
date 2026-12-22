@@ -41,12 +41,14 @@ import {
   RealtimeSessionDriver,
   capRealtimeJpegBase64,
 } from './realtime-driver.mjs';
+import { PhoWhisper } from './phowhisper.mjs';
 import { runDoctor } from './doctor.mjs';
 import { resolveDefaultPipePath } from './mcp-server.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = resolve(__dirname, '..');
 const DATA_DIR = process.env.SKYDIVE_DATA_DIR ? resolve(process.env.SKYDIVE_DATA_DIR) : join(ROOT_DIR, 'data');
+const PHO_ROOT = join(DATA_DIR, 'pho-runtime');
 const PUBLIC_INDEX = join(ROOT_DIR, 'public', 'index.html');
 const SETTINGS_PATH = join(DATA_DIR, 'settings.local.json');
 const PID_PATH = join(DATA_DIR, 'server.pid');
@@ -85,6 +87,7 @@ const CONTROL_TOKEN = String(process.env.SKYDIVE_TOKEN || '').trim() || randomBy
 const PIPE_PATH = process.env.SKYDIVE_DISABLE_PIPE === '1' ? '' : resolveDefaultPipePath();
 
 const VALID_PROVIDERS = new Set(['auto', 'openai-api', 'codex-cli']);
+const VALID_STT_ENGINES = new Set(['provider', 'phowhisper']);
 const VALID_HOTKEYS = new Set(['F9', 'Ctrl+Shift+Space', 'Alt+Q', 'Alt+Backquote']);
 const VALID_MODES = new Set(['agent', 'paste', 'ask']);
 const VALID_EXECUTION_MODES = new Set(EXECUTION_MODES);
@@ -106,7 +109,12 @@ const FORBIDDEN_RESUME_FIELDS = new Set([
   'bypassSafety',
 ]);
 
+const defaultSttEngine = process.env.STT_ENGINE?.trim().toLowerCase()
+  || (existsSync(join(PHO_ROOT, 'config.json')) ? 'phowhisper' : 'provider');
+if (!VALID_STT_ENGINES.has(defaultSttEngine)) throw new Error('STT_ENGINE must be phowhisper or provider');
+
 const DEFAULT_SETTINGS = {
+  sttEngine: defaultSttEngine,
   provider: VALID_PROVIDERS.has(process.env.SKYDIVE_PROVIDER) ? process.env.SKYDIVE_PROVIDER : 'auto',
   openaiBaseUrl: (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').trim(),
   openaiApiKey: (process.env.OPENAI_API_KEY || '').trim(),
@@ -131,6 +139,7 @@ function loadSettings() {
     try {
       const saved = JSON.parse(readFileSync(SETTINGS_PATH, 'utf8'));
       if (saved && typeof saved === 'object') {
+        if (VALID_STT_ENGINES.has(saved.sttEngine)) merged.sttEngine = saved.sttEngine;
         if (VALID_PROVIDERS.has(saved.provider)) merged.provider = saved.provider;
         if (typeof saved.openaiBaseUrl === 'string' && saved.openaiBaseUrl.trim()) merged.openaiBaseUrl = saved.openaiBaseUrl.trim();
         if (typeof saved.openaiApiKey === 'string' && saved.openaiApiKey.trim()) merged.openaiApiKey = saved.openaiApiKey.trim();
@@ -154,6 +163,7 @@ function loadSettings() {
 }
 
 let settings = loadSettings();
+const phoWhisper = new PhoWhisper(PHO_ROOT, broadcastStatus);
 
 function saveSettings() {
   try {
@@ -308,7 +318,7 @@ function buildStatusPayload() {
     activeAnnotations: runtimeStats.activeAnnotations,
     latestObservationId: runtimeStats.latestObservation?.observationId || null,
     capabilities: {
-      dynamicWindowStt: true,
+      dynamicWindowStt: settings.sttEngine === 'provider',
       uiaSetOfMark: true,
       multiMonitorFocusCrop: true,
       adaptiveScreenSettle: true,
@@ -337,7 +347,10 @@ function buildStatusPayload() {
       openaiVisionModel: settings.openaiVisionModel,
       openaiSttModel: settings.openaiSttModel,
       codexCliModel: settings.codexCliModel,
-      sttLanguage: settings.sttLanguage,
+      sttEngine: settings.sttEngine,
+      sttLanguage: settings.sttEngine === 'phowhisper' ? 'vi' : settings.sttLanguage,
+      providerSttLanguage: settings.sttLanguage,
+      phoWhisper: settings.sttEngine === 'phowhisper' ? phoWhisper.status : null,
     },
     hotkeyEnabled: settings.hotkeyEnabled,
     hotkeyPreset: settings.hotkeyPreset,
@@ -575,6 +588,10 @@ export function normalizeTranscriptText(rawText, lang = 'vi') {
 const CODEX_CHATGPT_ORIGIN = (process.env.SKYDIVE_CODEX_ORIGIN || 'https://chatgpt.com').replace(/\/+$/, '');
 
 async function transcribeAudioBuffer(rawBuf, blobType, fileExt, windowContext = '', externalSignal = null) {
+  if (settings.sttEngine === 'phowhisper') {
+    // Local recognition never requires planner credentials or retries through a provider.
+    return normalizeTranscriptText(await phoWhisper.transcribe(rawBuf, externalSignal), 'vi');
+  }
   const prov = resolveActiveProvider();
   if (!prov.ready) {
     throw new Error('Chưa cấu hình API Key hoặc đăng nhập `codex login`. Hãy mở Control Panel (:' + PORT + ') để cấu hình.');
@@ -2169,6 +2186,10 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (body.sttEngine !== undefined && !VALID_STT_ENGINES.has(body.sttEngine)) {
+      sendJson(res, 400, { error: 'Invalid sttEngine' });
+      return;
+    }
     if (body.provider !== undefined) {
       if (!VALID_PROVIDERS.has(body.provider)) { sendJson(res, 400, { error: 'Invalid provider' }); return; }
       settings.provider = body.provider;
@@ -2232,6 +2253,11 @@ const server = http.createServer(async (req, res) => {
       sessionMeter.maxSessionMicroUsd = usdToMicroUsd(settings.sessionBudgetUsd);
     }
 
+    if (body.sttEngine !== undefined) {
+      settings.sttEngine = body.sttEngine;
+      if (settings.sttEngine === 'phowhisper') phoWhisper.start();
+      else if (phoWhisper.status.state !== 'stopped') phoWhisper.stop();
+    }
     saveSettings();
     broadcastStatus();
     sendJson(res, 200, buildStatusPayload());
@@ -2431,19 +2457,21 @@ const server = http.createServer(async (req, res) => {
         try { sttAbortCtrl.abort(new Error('client_socket_closed')); } catch {}
       }
     };
-    req.on('close', onReqClose);
+    // IncomingMessage closes when the POST finishes, even during a healthy decode.
+    res.on('close', onReqClose);
+    const engine = req.headers['x-stt-engine'] || settings.sttEngine;
 
     let rawBuf;
     try {
       rawBuf = await readBodyBuffer(req);
     } catch (err) {
-      req.off('close', onReqClose);
+      res.off('close', onReqClose);
       cleanupSttCtrl();
       sendJson(res, err?.statusCode || 400, { error: sanitizeErrorString(err?.message || 'Failed to read audio payload') });
       return;
     }
     if (!rawBuf || rawBuf.length < 128) {
-      req.off('close', onReqClose);
+      res.off('close', onReqClose);
       cleanupSttCtrl();
       sendJson(res, 400, { error: 'Audio payload too short' });
       return;
@@ -2474,7 +2502,17 @@ const server = http.createServer(async (req, res) => {
     const effMode = VALID_MODES.has(reqMode) ? reqMode : settings.voiceMode;
 
     try {
+      if (engine !== settings.sttEngine) {
+        sendJson(res, 409, { error: 'Đã đổi bộ nhận dạng. Hãy thu âm lại.' });
+        return;
+      }
       const cleanText = await transcribeAudioBuffer(rawBuf, blobType, fileExt, windowContext, sttAbortCtrl.signal);
+      sttAbortCtrl.signal.throwIfAborted();
+      if (reqMode === 'preview') {
+        // The microphone test must never stop a session, plan actions, or call Q&A.
+        sendJson(res, 200, { ok: true, mode: 'preview', text: cleanText, audioSec, durationMs: Date.now() - t0 });
+        return;
+      }
       let replyText = null;
       let instantPlan = null;
 
@@ -2576,6 +2614,7 @@ const server = http.createServer(async (req, res) => {
       const durationMs = Math.max(1, Date.now() - t0);
       ledgerWriter.recordMetric({
         event: 'voice_transcribe',
+        engine,
         speculative: isSpeculative,
         mode: effMode,
         audioSec,
@@ -2624,7 +2663,7 @@ const server = http.createServer(async (req, res) => {
         });
       }
     } finally {
-      req.off('close', onReqClose);
+      res.off('close', onReqClose);
       cleanupSttCtrl();
     }
     return;
@@ -3517,7 +3556,13 @@ const server = http.createServer(async (req, res) => {
   sendJson(res, 404, { error: 'Not found' });
 });
 
+server.on('listening', () => {
+  if (settings.sttEngine === 'phowhisper') phoWhisper.start();
+});
+server.on('close', () => phoWhisper.stop());
+
 function shutdownGracefully() {
+  phoWhisper.stop();
   for (const ctrl of inFlightControllers) {
     try { ctrl.abort(new Error('server_shutdown')); } catch {}
   }

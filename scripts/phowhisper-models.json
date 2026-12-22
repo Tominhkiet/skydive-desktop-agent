@@ -1,0 +1,35 @@
+{
+  "small": {
+    "repo": "mad1999/pho-whisper-small-ct2",
+    "revision": "9b086d1fca43d39efa2fde11f75b3968151d7d09",
+    "files": {
+      "config.json": "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828",
+      "model.bin": "e355a331aefac83911c6088344cb7d78e2f88718120f247d5beb47d0bf4fb807",
+      "preprocessor_config.json": "a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d",
+      "tokenizer.json": "c218b12acbc2168cad951ae8a8c8d345df09dfa63b787214d4ac27762170fd7b",
+      "vocabulary.json": "5ad28279db5e546349708b9a74736e2c018737ac5a600f1048f1f26c99b85b47"
+    }
+  },
+  "medium": {
+    "repo": "mad1999/pho-whisper-medium-ct2",
+    "revision": "9521a9d19f5481bd886e61539c60f6505e46c1de",
+    "files": {
+      "config.json": "3622a2ddc41ec0e0fd4e68c13c6830f03b90c38d89aaad184de02c8c642cf807",
+      "model.bin": "0fa00f4407a8d7099762e60e36e44eca81279ec17cf4708df040ffd6bc337b7e",
+      "preprocessor_config.json": "a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d",
+      "tokenizer.json": "c218b12acbc2168cad951ae8a8c8d345df09dfa63b787214d4ac27762170fd7b",
+      "vocabulary.json": "5ad28279db5e546349708b9a74736e2c018737ac5a600f1048f1f26c99b85b47"
+    }
+  },
+  "large": {
+    "repo": "mad1999/pho-whisper-large-ct2",
+    "revision": "917791a9698940000bf0a54878f92ece5bd290a2",
+    "files": {
+      "config.json": "d86b7a7664a12559d644aa210a32ce9a7e03913e794b7ea4fb7182de69e273a7",
+      "model.bin": "9e1ed3829506693cf7d9451f104336c63f854aa43b3de061c8ce96a9b677880b",
+      "preprocessor_config.json": "a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d",
+      "tokenizer.json": "c218b12acbc2168cad951ae8a8c8d345df09dfa63b787214d4ac27762170fd7b",
+      "vocabulary.json": "5ad28279db5e546349708b9a74736e2c018737ac5a600f1048f1f26c99b85b47"
+    }
+  }
+}

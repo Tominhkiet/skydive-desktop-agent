@@ -113,6 +113,24 @@
       font-size: 0.84rem;
       color: var(--muted);
     }
+    .stt-status {
+      display: grid;
+      gap: 4px;
+      padding: 12px;
+      margin: 12px 0 16px;
+      border-left: 3px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg);
+      font-size: 0.82rem;
+      color: var(--muted);
+      overflow-wrap: anywhere;
+    }
+    .stt-status strong { color: var(--text); }
+    .stt-status[data-state="ready"] { border-color: var(--accent); }
+    .stt-status[data-state="ready"] strong { color: var(--accent); }
+    .stt-status[data-state="error"] { border-color: var(--danger); }
+    .stt-status[data-state="error"] strong { color: var(--danger); }
+    .stt-status[data-state="loading"] { border-color: var(--warn); }
     .field-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -367,24 +385,39 @@
       </section>
 
       <section class="card half">
-        <h2>2. Nguon Model (API Key hoac Codex CLI)</h2>
-        <p class="sub">Ho tro OpenAI-compatible API (strict json_schema) hoac phien dang nhap <code>codex login</code>.</p>
+        <h2>2. Giọng nói và mô hình AI</h2>
+        <p class="sub">Bạn có thể nhận dạng giọng nói trên máy và chọn riêng AI cho Agent và Hỏi đáp.</p>
 
         <div class="field-grid">
-          <label class="field" for="provider">
-            <span>Che do ket noi Provider</span>
-            <select id="provider">
-              <option value="auto">Tu dong (API Key -> Codex CLI)</option>
-              <option value="openai-api">OpenAI-Compatible API (/v1)</option>
-              <option value="codex-cli">Codex CLI OAuth (~/.codex/auth.json)</option>
+          <label class="field" for="sttEngine">
+            <span>Nhận dạng giọng nói</span>
+            <select id="sttEngine">
+              <option value="provider">Dùng API / Codex</option>
+              <option value="phowhisper">PhoWhisper (trên máy)</option>
             </select>
           </label>
 
           <label class="field" for="sttLanguage">
-            <span>Ngon ngu giong noi (STT)</span>
+            <span>Ngôn ngữ nhận dạng</span>
             <select id="sttLanguage">
-              <option value="vi">Tieng Viet (vi)</option>
+              <option value="vi">Tiếng Việt (vi)</option>
               <option value="en">English (en)</option>
+            </select>
+          </label>
+
+        </div>
+        <div class="stt-status" id="sttStatus" role="status">
+          <strong id="sttTitle"></strong>
+          <span id="sttHint"></span>
+        </div>
+
+        <div class="field-grid">
+          <label class="field" for="provider">
+            <span>Nhà cung cấp AI</span>
+            <select id="provider">
+              <option value="auto">Tự động (API / Codex)</option>
+              <option value="openai-api">API tương thích OpenAI</option>
+              <option value="codex-cli">Codex CLI OAuth</option>
             </select>
           </label>
 
@@ -394,23 +427,23 @@
           </label>
 
           <label class="field" for="openaiApiKey">
-            <span>API Key (luu cuc bo, gitignored)</span>
-            <input id="openaiApiKey" type="password" placeholder="sk-... (de trong neu dung Codex CLI)">
+            <span>API key (lưu trên máy)</span>
+            <input id="openaiApiKey" type="password" placeholder="Để trống nếu dùng Codex">
           </label>
 
           <label class="field" for="openaiVisionModel">
-            <span>Vision / Agent Model (API)</span>
+            <span>Mô hình Agent (API)</span>
             <input id="openaiVisionModel" type="text" placeholder="gpt-4.1-mini">
           </label>
 
           <label class="field" for="codexCliModel">
-            <span>Codex CLI Model</span>
+            <span>Mô hình Codex CLI</span>
             <input id="codexCliModel" type="text" placeholder="gpt-5-codex">
           </label>
         </div>
 
         <div class="row">
-          <button type="button" id="saveSettingsBtn" class="primary">Luu cau hinh</button>
+          <button type="button" id="saveSettingsBtn" class="primary">Lưu cấu hình</button>
           <span id="cliAuthHint" class="meta-line"></span>
         </div>
       </section>
@@ -457,7 +490,7 @@
         <div class="row" style="margin-bottom:14px">
           <input id="quickTextGoal" type="text" placeholder="Go thu lenh de test nhanh (vi du: Mo YouTube tim nhac Lofi)..." style="flex:1;min-width:240px">
           <button type="button" id="runQuickGoalBtn" class="primary">Test ke hoach Agent</button>
-          <button type="button" id="webMicBtn">Thu am thu tren Web</button>
+          <button type="button" id="webMicBtn">Thử mic (chỉ chép lời)</button>
           <button type="button" id="clearSessionBtn">Xoa ngu canh phien</button>
         </div>
 
@@ -563,6 +596,28 @@
       el.style.color = len > 1500 ? 'var(--danger)' : 'var(--muted)';
     }
 
+    function renderStt() {
+      const p = latestState?.provider || {};
+      const engine = $('sttEngine').value;
+      const local = engine === 'phowhisper';
+      $('sttLanguage').disabled = local;
+      if (local) $('sttLanguage').value = 'vi';
+      const info = p.phoWhisper || {};
+      const changed = engine !== p.sttEngine;
+      let title = 'Nhận dạng qua API / Codex';
+      let hint = 'Âm thanh được gửi đến nhà cung cấp đã chọn.';
+      if (local) {
+        const name = 'PhoWhisper' + (info.model ? ' ' + info.model : '');
+        title = name + ' · ' + (info.state === 'ready'
+          ? 'Sẵn sàng · ' + info.device.toUpperCase() + ' · ' + info.compute
+          : info.state === 'error' ? 'Chưa sẵn sàng' : 'Đang tải mô hình…');
+        hint = info.error || 'Âm thanh được xử lý trên máy. Agent và Hỏi đáp có thể gửi văn bản và ảnh màn hình đến nhà cung cấp.';
+      }
+      $('sttStatus').dataset.state = changed ? 'pending' : info.state || 'provider';
+      $('sttTitle').textContent = changed ? 'Chưa lưu lựa chọn' : title;
+      $('sttHint').textContent = changed ? 'Lưu cấu hình để đổi bộ nhận dạng trước khi thử mic.' : hint;
+    }
+
     function render(st) {
       latestState = st;
       const p = st.provider || {};
@@ -572,7 +627,7 @@
         badge.textContent = 'SAN SANG | ' + modeName + ' | ' + (st.hotkeyPreset || 'F9').toUpperCase();
         badge.className = 'badge';
       } else {
-        badge.textContent = 'CHUA CO API KEY HOAC CODEX LOGIN';
+        badge.textContent = p.sttEngine === 'phowhisper' ? 'AGENT / HỎI ĐÁP CHƯA CẤU HÌNH' : 'CHUA CO API KEY HOAC CODEX LOGIN';
         badge.className = 'badge warn';
       }
 
@@ -590,8 +645,8 @@
       }
 
       $('cliAuthHint').textContent = p.hasCodexCli
-        ? 'Da phat hien phien dang nhap Codex CLI (~/.codex/auth.json).'
-        : 'Chua thay ~/.codex/auth.json (hay nhap API Key hoac chay codex login).';
+        ? 'Đã phát hiện phiên đăng nhập Codex CLI.'
+        : p.hasApiKey ? 'Đã lưu API key.' : 'Nhập API key hoặc chạy codex login để dùng AI. PhoWhisper không cần đăng nhập.';
 
       if (!formDirty) {
         $('executionMode').value = st.executionMode || 'standard';
@@ -603,6 +658,7 @@
         $('voiceAutoEnter').checked = st.voiceAutoEnter === true;
         $('voiceAutoEnter').disabled = st.voiceMode !== 'paste';
         $('provider').value = p.configured || 'auto';
+        $('sttEngine').value = p.sttEngine || 'provider';
         $('sttLanguage').value = p.sttLanguage || 'vi';
         $('openaiBaseUrl').value = p.openaiBaseUrl || 'https://api.openai.com/v1';
         $('openaiApiKey').value = p.maskedApiKey || '';
@@ -610,6 +666,7 @@
         $('codexCliModel').value = p.codexCliModel || 'gpt-5-codex';
       }
 
+      renderStt();
       const s = st.stats || {};
       const tel = st.telemetry || {};
       const meter = tel.meter || {};
@@ -656,7 +713,13 @@
       }
     }
 
-    for (const id of ['provider', 'sttLanguage', 'openaiBaseUrl', 'openaiApiKey', 'openaiVisionModel', 'codexCliModel', 'sessionBudgetUsd']) {
+    $('sttEngine').onchange = () => {
+      if ($('sttEngine').value === 'provider') {
+        $('sttLanguage').value = latestState?.provider?.providerSttLanguage || 'vi';
+      }
+      renderStt();
+    };
+    for (const id of ['provider', 'sttEngine', 'sttLanguage', 'openaiBaseUrl', 'openaiApiKey', 'openaiVisionModel', 'codexCliModel', 'sessionBudgetUsd']) {
       $(id).addEventListener('input', () => { formDirty = true; });
     }
 
@@ -688,7 +751,8 @@
       try {
         const next = await apiPost('/api/settings', {
           provider: $('provider').value,
-          sttLanguage: $('sttLanguage').value,
+          sttEngine: $('sttEngine').value,
+          sttLanguage: $('sttLanguage').disabled ? undefined : $('sttLanguage').value,
           openaiBaseUrl: $('openaiBaseUrl').value,
           openaiApiKey: $('openaiApiKey').value,
           openaiVisionModel: $('openaiVisionModel').value,
@@ -806,10 +870,20 @@
         webRec.stop();
         return;
       }
+      const engine = latestState?.provider?.sttEngine;
+      if (!engine || engine !== $('sttEngine').value) {
+        showNotice('Hãy lưu cấu hình nhận dạng trước khi thử mic.', true);
+        return;
+      }
+      if (engine === 'phowhisper' && latestState.provider.phoWhisper?.state === 'loading') {
+        showNotice('PhoWhisper đang tải mô hình. Hãy đợi trạng thái Sẵn sàng rồi thử lại.');
+        return;
+      }
       if (!navigator.mediaDevices?.getUserMedia) {
         showNotice('Trinh duyet khong ho tro thu am truc tiep - hay bam phim F9 tu khay he thong.', true);
         return;
       }
+      $('webMicBtn').disabled = true;
       try {
         webStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         webChunks = [];
@@ -818,7 +892,7 @@
         webRec.onstop = async () => {
           const sec = Math.max(0.5, Math.round(((Date.now() - webStartMs) / 1000) * 10) / 10);
           try { webStream?.getTracks().forEach(t => t.stop()); } catch {}
-          $('webMicBtn').textContent = 'Dang nhan dien...';
+          $('webMicBtn').textContent = 'Đang nhận dạng…';
           $('webMicBtn').disabled = true;
           try {
             const blob = new Blob(webChunks, { type: webRec.mimeType || 'audio/webm' });
@@ -828,25 +902,29 @@
                 'X-Skydive-Token': TOKEN,
                 'Content-Type': blob.type || 'audio/webm',
                 'X-Audio-Sec': String(sec),
-                'X-Voice-Mode': 'ask',
+                'X-Voice-Mode': 'preview',
+                'X-STT-Engine': engine,
               },
               body: blob,
             });
             const d = await r.json();
             if (!r.ok) throw new Error(d.error || 'Loi nhan dien');
-            showNotice('Da nghe: "' + (d.text || '') + '"' + (d.reply ? (' -> Tra loi: ' + d.reply) : ''));
+            showNotice(d.text ? 'Đã nghe “' + d.text + '” (' + d.durationMs + ' ms)' : 'Chưa nghe rõ giọng nói.');
           } catch (err) {
             showNotice(err.message, true);
           } finally {
-            $('webMicBtn').textContent = 'Thu am thu tren Web';
+            $('webMicBtn').textContent = 'Thử mic (chỉ chép lời)';
             $('webMicBtn').disabled = false;
           }
         };
         webStartMs = Date.now();
         webRec.start();
-        $('webMicBtn').textContent = 'Dung & Gui ngay';
+        $('webMicBtn').textContent = 'Dừng và chép lời';
       } catch (err) {
-        showNotice('Khong mo duoc Microphone tren trinh duyet: ' + err.message, true);
+        webStream?.getTracks().forEach(t => t.stop());
+        showNotice('Không mở được mic. ' + err.message, true);
+      } finally {
+        $('webMicBtn').disabled = false;
       }
     };
 

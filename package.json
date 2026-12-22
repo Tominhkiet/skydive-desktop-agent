@@ -8,8 +8,9 @@
     "start": "node src/server.mjs",
     "mcp": "node src/mcp-server.mjs",
     "doctor": "node src/doctor.mjs --json",
-    "test": "node --test test/replay.test.mjs",
-    "check": "node --check src/server.mjs"
+    "setup:phowhisper": "node scripts/setup-phowhisper.mjs",
+    "test": "node --test test/replay.test.mjs test/phowhisper.test.mjs",
+    "check": "node --check src/server.mjs && node --check src/phowhisper.mjs && node --check scripts/setup-phowhisper.mjs"
   },
   "engines": {
     "node": ">=20.0.0"
